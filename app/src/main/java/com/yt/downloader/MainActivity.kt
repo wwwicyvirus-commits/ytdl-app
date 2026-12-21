@@ -28,6 +28,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
 import java.util.UUID
 import kotlin.concurrent.thread
@@ -35,6 +36,7 @@ import kotlin.concurrent.thread
 class MainActivity : AppCompatActivity() {
 
     private val ui = Handler(Looper.getMainLooper())
+    private val textC = Color.parseColor("#ECECF1")
     private lateinit var linkInput: EditText
     private lateinit var infoText: TextView
     private lateinit var statusText: TextView
@@ -47,12 +49,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fetchBtn: Button
     private var ready = false
     private var busy = false
-    private var processId: String? = null
+    private var pendingFetch = false
 
-    private val qualities = listOf(
+    // YouTube (NewPipe) state
+    private var ytMode = false
+    private var ytInfo: StreamInfo? = null
+
+    private val defaultQualities = listOf(
         "Best" to 0, "2160p" to 2160, "1440p" to 1440, "1080p" to 1080,
         "720p" to 720, "480p" to 480, "360p" to 360, "240p" to 240
     )
+    private var curQualities: List<Pair<String, Int>> = defaultQualities
     private val audios = listOf("mp3", "m4a", "opus", "flac")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,11 +101,14 @@ class MainActivity : AppCompatActivity() {
         layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
     }
 
+    private fun mkRadio(t: String, id: Int) = RadioButton(this).apply {
+        text = t; this.id = id; setTextColor(textC)
+    }
+
     private fun buildUi() {
         val bg = Color.parseColor("#12141A")
         val card = Color.parseColor("#1D2029")
         val accent = Color.parseColor("#7C5CFF")
-        val textC = Color.parseColor("#ECECF1")
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -165,14 +175,11 @@ class MainActivity : AppCompatActivity() {
             text = t; setTextColor(Color.parseColor("#9AA0B4")); textSize = 13f
             setPadding(0, dp(8), 0, dp(4))
         }
-        fun radio(t: String, id: Int) = RadioButton(this).apply {
-            text = t; this.id = id; setTextColor(textC)
-        }
 
         optionsBox.addView(label("Noe"))
         typeGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            addView(radio("Video", 1001)); addView(radio("Faghat seda", 1002))
+            addView(mkRadio("Video", 1001)); addView(mkRadio("Faghat seda", 1002))
             check(1001)
         }
         optionsBox.addView(typeGroup)
@@ -180,15 +187,14 @@ class MainActivity : AppCompatActivity() {
         val qLabel = label("Keyfiat video")
         optionsBox.addView(qLabel)
         qualityGroup = RadioGroup(this)
-        qualities.forEachIndexed { idx, (n, _) -> qualityGroup.addView(radio(n, 2000 + idx)) }
-        qualityGroup.check(2000)
         optionsBox.addView(qualityGroup)
+        rebuildQualities(defaultQualities)
 
         val aLabel = label("Format seda")
         aLabel.visibility = View.GONE
         optionsBox.addView(aLabel)
         audioGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL; visibility = View.GONE }
-        audios.forEachIndexed { idx, n -> audioGroup.addView(radio(n.uppercase(), 3000 + idx)) }
+        audios.forEachIndexed { idx, n -> audioGroup.addView(mkRadio(n.uppercase(), 3000 + idx)) }
         audioGroup.check(3000)
         optionsBox.addView(audioGroup)
 
@@ -223,6 +229,20 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
+    private fun rebuildQualities(list: List<Pair<String, Int>>) {
+        curQualities = list
+        qualityGroup.removeAllViews()
+        list.forEachIndexed { idx, (n, _) -> qualityGroup.addView(mkRadio(n, 2000 + idx)) }
+        qualityGroup.check(2000)
+    }
+
+    /** YouTube (NewPipe) can only give M4A/OPUS without conversion, so MP3/FLAC are hidden. */
+    private fun applyAudioMode(yt: Boolean) {
+        audioGroup.findViewById<View>(3000)?.visibility = if (yt) View.GONE else View.VISIBLE
+        audioGroup.findViewById<View>(3003)?.visibility = if (yt) View.GONE else View.VISIBLE
+        audioGroup.check(if (yt) 3001 else 3000)
+    }
+
     private fun initEngine() {
         setStatus("Dar hale amade kardan moteor...")
         thread {
@@ -230,7 +250,10 @@ class MainActivity : AppCompatActivity() {
                 YoutubeDL.getInstance().init(applicationContext)
                 FFmpeg.getInstance().init(applicationContext)
                 ready = true
-                ui.post { setStatus("Amade ast.") }
+                ui.post {
+                    setStatus("Amade ast.")
+                    if (pendingFetch) { pendingFetch = false; fetchInfo() }
+                }
                 // update yt-dlp in background (best effort)
                 try {
                     YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
@@ -257,26 +280,52 @@ class MainActivity : AppCompatActivity() {
 
     private fun currentUrl(): String? = extractUrl(linkInput.text.toString())
 
+    private fun fmtDur(sec: Long): String =
+        if (sec <= 0) "" else " (${sec / 60}:${"%02d".format(sec % 60)})"
+
     private fun fetchInfo() {
         val url = currentUrl()
         if (url == null) { Toast.makeText(this, "Link na-motabar", Toast.LENGTH_SHORT).show(); return }
-        if (!ready) { Toast.makeText(this, "Sabr kon, moteor amade nist", Toast.LENGTH_SHORT).show(); return }
         if (busy) return
+        val yt = YtSource.isYoutube(url)
+        if (!yt && !ready) {
+            pendingFetch = true
+            setStatus("Sabr kon, moteor amade mishavad...")
+            return
+        }
         busy = true
         infoText.text = ""
         optionsBox.visibility = View.GONE
         setStatus("Dar hale gereftan etelaat...")
         thread {
             try {
-                val req = YoutubeDLRequest(url)
-                req.addOption("--no-playlist")
-                val info = YoutubeDL.getInstance().getInfo(req)
-                val dur = info.duration
-                val mins = if (dur > 0) " (${dur / 60}:${"%02d".format(dur % 60)})" else ""
-                ui.post {
-                    infoText.text = "${info.title}$mins"
-                    optionsBox.visibility = View.VISIBLE
-                    setStatus("Keyfiat ro entekhab kon va Download bezan.")
+                if (yt) {
+                    YtSource.init()
+                    val info = YtSource.fetch(url)
+                    val hs = YtSource.heights(info)
+                    ui.post {
+                        ytInfo = info
+                        ytMode = true
+                        rebuildQualities(listOf("Best" to 0) + hs.map { "${it}p" to it })
+                        applyAudioMode(true)
+                        infoText.text = "${info.name}${fmtDur(info.duration)}"
+                        optionsBox.visibility = View.VISIBLE
+                        setStatus("Keyfiat ro entekhab kon va Download bezan.")
+                    }
+                } else {
+                    val req = YoutubeDLRequest(url)
+                    req.addOption("--no-playlist")
+                    val info = YoutubeDL.getInstance().getInfo(req)
+                    val dur = info.duration.toLong()
+                    ui.post {
+                        ytInfo = null
+                        ytMode = false
+                        rebuildQualities(defaultQualities)
+                        applyAudioMode(false)
+                        infoText.text = "${info.title}${fmtDur(dur)}"
+                        optionsBox.visibility = View.VISIBLE
+                        setStatus("Keyfiat ro entekhab kon va Download bezan.")
+                    }
                 }
             } catch (e: Exception) {
                 ui.post { setStatus("Khata: ${e.message}") }
@@ -287,6 +336,93 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDownload() {
+        if (ytMode && ytInfo != null) startYtDownload() else startYtDlpDownload()
+    }
+
+    // ------------------------------------------------------------------ YouTube
+    private var lastT = 0L
+    private var lastB = 0L
+    private var speed = 0.0
+
+    private fun report(label: String, done: Long, total: Long, base: Int, span: Int) {
+        val now = System.currentTimeMillis()
+        if (done < lastB) { lastB = 0; lastT = now }
+        if (now - lastT < 500 && done != total) return
+        if (lastT != 0L) {
+            val dt = (now - lastT) / 1000.0
+            if (dt > 0) speed = (done - lastB) / dt
+        }
+        lastT = now; lastB = done
+        val pct = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
+        val overall = (base + pct * span / 100).coerceIn(0, 100)
+        val sp = "%.1f".format(speed / 1048576.0)
+        ui.post {
+            progress.progress = overall
+            setStatus("$label $pct%   ·   $sp MB/s")
+        }
+    }
+
+    private fun safeName(s: String): String =
+        s.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), " ").replace(Regex("\\s+"), " ").trim().take(100)
+            .ifEmpty { "video" }
+
+    private fun startYtDownload() {
+        val info = ytInfo ?: return
+        if (busy) return
+        busy = true
+        val audio = typeGroup.checkedRadioButtonId == 1002
+        val target = curQualities.getOrNull(qualityGroup.checkedRadioButtonId - 2000)?.second ?: 0
+        val audioSuffix = if (audioGroup.checkedRadioButtonId == 3002) "webm" else "m4a"
+        progress.progress = 0
+        progress.visibility = View.VISIBLE
+        downloadBtn.isEnabled = false
+        setStatus("Dar hale shoru...")
+        lastT = 0L; lastB = 0L; speed = 0.0
+        val tmp = File(cacheDir, "yt_${System.currentTimeMillis()}").apply { mkdirs() }
+        thread {
+            try {
+                val title = safeName(info.name)
+                val finalFile: File
+                if (audio) {
+                    val a = YtSource.pickAudio(info, audioSuffix)
+                        ?: throw IllegalStateException("Seda peida nashod")
+                    finalFile = File(tmp, "$title.$audioSuffix")
+                    YtSource.download(a.content, finalFile) { d, t -> report("Seda", d, t, 0, 100) }
+                } else {
+                    val plan = YtSource.plan(info, target)
+                        ?: throw IllegalStateException("Stream mounaseb peida nashod")
+                    if (plan.audio == null) {
+                        finalFile = File(tmp, "$title.mp4")
+                        YtSource.download(plan.video.content, finalFile) { d, t -> report("Video", d, t, 0, 100) }
+                    } else {
+                        val aFile = File(tmp, "a.${if (plan.webm) "webm" else "m4a"}")
+                        val vFile = File(tmp, "v.${if (plan.webm) "webm" else "mp4"}")
+                        YtSource.download(plan.audio.content, aFile) { d, t -> report("Seda", d, t, 0, 10) }
+                        lastT = 0L; lastB = 0L
+                        YtSource.download(plan.video.content, vFile) { d, t -> report("Video ${plan.height}p", d, t, 10, 85) }
+                        ui.post { progress.progress = 96; setStatus("Dar hale tarkib video va seda...") }
+                        finalFile = File(tmp, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
+                        YtSource.mux(vFile, aFile, finalFile, plan.webm)
+                        vFile.delete(); aFile.delete()
+                    }
+                }
+                saveToDownloads(finalFile, audio)
+                ui.post {
+                    progress.progress = 100
+                    setStatus("Tamam shod ✔  Download/YT/${finalFile.name}")
+                }
+            } catch (e: Exception) {
+                ui.post { setStatus("Khata: ${e.message ?: e.javaClass.simpleName}") }
+            } finally {
+                tmp.deleteRecursively()
+                busy = false
+                ui.post { downloadBtn.isEnabled = true }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ other sites (yt-dlp)
+    private fun startYtDlpDownload() {
         val url = currentUrl() ?: return
         if (busy) return
         busy = true
@@ -305,7 +441,7 @@ class MainActivity : AppCompatActivity() {
             req.addOption("--audio-quality", "0")
             if (audios[aIdx] != "opus" && audios[aIdx] != "flac") req.addOption("--embed-thumbnail")
         } else {
-            val h = qualities[qIdx].second
+            val h = curQualities.getOrNull(qIdx)?.second ?: 0
             val f = if (h == 0) "bv*+ba/b" else "bv*[height<=$h]+ba/b[height<=$h]/b"
             req.addOption("-f", f)
             req.addOption("--merge-output-format", "mp4")
@@ -315,7 +451,6 @@ class MainActivity : AppCompatActivity() {
         downloadBtn.isEnabled = false
         setStatus("Dar hale download...")
         val pid = UUID.randomUUID().toString()
-        processId = pid
         thread {
             try {
                 YoutubeDL.getInstance().execute(req, pid) { p, eta, _ ->
@@ -326,8 +461,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 val files = tmp.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
                 val main = files.maxByOrNull { it.length() }
-                if (main == null) throw IllegalStateException("File sakhte nashod")
-                saveToDownloads(main)
+                    ?: throw IllegalStateException("File sakhte nashod")
+                saveToDownloads(main, audio)
                 ui.post {
                     progress.progress = 100
                     setStatus("Tamam shod ✔  Download/YT/${main.name}")
@@ -342,10 +477,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun mimeFor(name: String): String = when (name.substringAfterLast('.').lowercase()) {
+    private fun mimeFor(name: String, audio: Boolean): String = when (name.substringAfterLast('.').lowercase()) {
         "mp4" -> "video/mp4"
         "mkv" -> "video/x-matroska"
-        "webm" -> "video/webm"
+        "webm" -> if (audio) "audio/webm" else "video/webm"
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
         "opus" -> "audio/ogg"
@@ -353,10 +488,10 @@ class MainActivity : AppCompatActivity() {
         else -> "application/octet-stream"
     }
 
-    private fun saveToDownloads(src: File) {
+    private fun saveToDownloads(src: File, audio: Boolean) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, src.name)
-            put(MediaStore.Downloads.MIME_TYPE, mimeFor(src.name))
+            put(MediaStore.Downloads.MIME_TYPE, mimeFor(src.name, audio))
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/YT")
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
