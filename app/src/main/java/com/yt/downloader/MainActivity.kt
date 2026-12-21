@@ -5,10 +5,13 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -70,6 +73,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
         buildUi()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -103,9 +108,9 @@ class MainActivity : AppCompatActivity() {
         setColor(color); cornerRadius = dp(r).toFloat()
     }
 
-    private fun mkButton(label: String, color: Int): Button = Button(this).apply {
+    private fun mkButton(label: String, color: Int, textColor: Int = Color.WHITE): Button = Button(this).apply {
         text = label
-        setTextColor(Color.WHITE)
+        setTextColor(textColor)
         isAllCaps = false
         textSize = 15f
         background = rounded(color)
@@ -114,12 +119,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun mkRadio(t: String, id: Int) = RadioButton(this).apply {
         text = t; this.id = id; setTextColor(textC)
+        buttonTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(Color.parseColor("#FFC800"), Color.parseColor("#777777"))
+        )
     }
 
     private fun buildUi() {
-        val bg = Color.parseColor("#12141A")
-        val card = Color.parseColor("#1D2029")
-        val accent = Color.parseColor("#7C5CFF")
+        val bg = Color.parseColor("#0B0B0B")
+        val card = Color.parseColor("#161616")
+        val accent = Color.parseColor("#FFC800")
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -139,7 +148,7 @@ class MainActivity : AppCompatActivity() {
         body.addView(TextView(this).apply {
             text = "Paste a link or share it from YouTube"
             textSize = 13f
-            setTextColor(Color.parseColor("#9AA0B4"))
+            setTextColor(Color.parseColor("#9A9A9A"))
             setPadding(0, dp(2), 0, dp(12))
         })
 
@@ -155,11 +164,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // bottom navigation bar (icon + label)
-        val navOn = Color.WHITE
-        val navOff = Color.parseColor("#6B7088")
+        val navOn = accent
+        val navOff = Color.parseColor("#777777")
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#0C0E13"))
+            setBackgroundColor(Color.parseColor("#000000"))
             setPadding(0, dp(8), 0, dp(10))
         }
         fun navItem(icon: Int, label: String): LinearLayout = LinearLayout(this).apply {
@@ -167,7 +176,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             addView(ImageView(this@MainActivity).apply { setImageResource(icon) }, LinearLayout.LayoutParams(dp(26), dp(26)))
             addView(TextView(this@MainActivity).apply {
-                text = label; textSize = 12f; setPadding(0, dp(2), 0, 0)
+                text = label; textSize = 12f; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(2), 0, 0)
             })
         }
         val navDl = navItem(R.drawable.ic_nav_download, "Download")
@@ -202,16 +211,16 @@ class MainActivity : AppCompatActivity() {
         }
         linkInput = EditText(this).apply {
             hint = "https://..."
-            setHintTextColor(Color.parseColor("#6B7088"))
+            setHintTextColor(Color.parseColor("#777777"))
             setTextColor(textC)
             inputType = InputType.TYPE_TEXT_VARIATION_URI
-            background = rounded(Color.parseColor("#12141A"), 10)
+            background = rounded(Color.parseColor("#0B0B0B"), 10)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         linkCard.addView(linkInput, LinearLayout.LayoutParams(-1, -2))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pasteBtn = mkButton("Paste", Color.parseColor("#2E3345"))
-        fetchBtn = mkButton("Get info", accent)
+        val pasteBtn = mkButton("Paste", Color.parseColor("#262626"))
+        fetchBtn = mkButton("Get info", accent, Color.BLACK)
         pasteBtn.setOnClickListener { pasteClipboard() }
         fetchBtn.setOnClickListener { fetchInfo() }
         row.addView(pasteBtn); row.addView(fetchBtn)
@@ -232,7 +241,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         fun label(t: String) = TextView(this).apply {
-            text = t; setTextColor(Color.parseColor("#9AA0B4")); textSize = 13f
+            text = t; setTextColor(Color.parseColor("#9A9A9A")); textSize = 13f
             setPadding(0, dp(8), 0, dp(4))
         }
 
@@ -268,7 +277,7 @@ class MainActivity : AppCompatActivity() {
 
         downloadBtn = Button(this).apply {
             text = "Download"
-            setTextColor(Color.WHITE); isAllCaps = false; textSize = 16f
+            setTextColor(Color.BLACK); isAllCaps = false; textSize = 16f
             background = rounded(accent)
             setOnClickListener { startDownload() }
         }
@@ -277,10 +286,18 @@ class MainActivity : AppCompatActivity() {
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; visibility = View.GONE
+            val r = dp(10).toFloat()
+            val track = GradientDrawable().apply { cornerRadius = r; setColor(Color.parseColor("#262626")) }
+            val fill = GradientDrawable().apply { cornerRadius = r; setColor(accent) }
+            val clip = ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL)
+            progressDrawable = LayerDrawable(arrayOf<android.graphics.drawable.Drawable>(track, clip)).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
         }
-        content.addView(progress, LinearLayout.LayoutParams(-1, dp(12)).apply { topMargin = dp(16) })
+        content.addView(progress, LinearLayout.LayoutParams(-1, dp(16)).apply { topMargin = dp(16) })
         statusText = TextView(this).apply {
-            setTextColor(Color.parseColor("#9AA0B4")); textSize = 13f
+            setTextColor(Color.parseColor("#9A9A9A")); textSize = 13f
             gravity = Gravity.START
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }

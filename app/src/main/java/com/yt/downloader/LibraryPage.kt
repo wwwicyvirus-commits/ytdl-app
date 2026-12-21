@@ -34,11 +34,11 @@ class LibraryPage(private val act: AppCompatActivity) {
         val isAudio get() = mime.startsWith("audio/")
     }
 
-    private val accent = Color.parseColor("#7C5CFF")
-    private val gray = Color.parseColor("#2E3345")
-    private val card = Color.parseColor("#1D2029")
+    private val accent = Color.parseColor("#FFC800")
+    private val gray = Color.parseColor("#262626")
+    private val card = Color.parseColor("#161616")
     private val textC = Color.parseColor("#ECECF1")
-    private val sub = Color.parseColor("#9AA0B4")
+    private val sub = Color.parseColor("#9A9A9A")
 
     private var all: List<Item> = emptyList()
     private var shown: List<Item> = emptyList()
@@ -143,8 +143,8 @@ class LibraryPage(private val act: AppCompatActivity) {
     private fun styleFilters() {
         filterBtns.forEachIndexed { i, b ->
             val on = i == filter
-            b.background = if (on) rounded(Color.parseColor("#2A2D38"), 20) else null
-            b.setTextColor(if (on) Color.WHITE else sub)
+            b.background = if (on) rounded(Color.parseColor("#262626"), 20) else null
+            b.setTextColor(if (on) accent else sub)
         }
     }
 
