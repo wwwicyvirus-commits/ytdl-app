@@ -135,7 +135,7 @@ object YtSource {
                 var got = 0L
                 NpDownloader.client.newCall(req).execute().use { r ->
                     if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                    if (r.code == 200 && pos > 0) throw IOException("سرور ادامه‌ی دانلود را قبول نکرد")
+                    if (r.code == 200 && pos > 0) throw IOException("Server refused to resume")
                     if (total < 0) {
                         val cr = r.header("Content-Range")
                         total = if (r.code == 206 && cr != null) {
@@ -144,7 +144,7 @@ object YtSource {
                             r.body?.contentLength() ?: -1L
                         }
                     }
-                    val body = r.body ?: throw IOException("پاسخ خالی از سرور")
+                    val body = r.body ?: throw IOException("Empty response from server")
                     java.io.FileOutputStream(out, true).use { os ->
                         body.byteStream().use { ins ->
                             while (true) {
@@ -158,7 +158,7 @@ object YtSource {
                         }
                     }
                 }
-                if (got == 0L) throw IOException("دانلود متوقف شد")
+                if (got == 0L) throw IOException("Download stalled")
                 fails = 0
                 if (total < 0) break
             } catch (e: IOException) {
@@ -166,7 +166,7 @@ object YtSource {
                 pos = out.length()
                 fails++
                 if (fails > 40) throw e
-                onWait("اتصال قطع شد، تلاش مجدد ($fails)...")
+                onWait("Connection lost, retrying ($fails)...")
                 Thread.sleep(minOf(1000L * fails, 5000L))
             }
         }
@@ -205,7 +205,7 @@ object YtSource {
             val mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
             if (mime.startsWith(prefix)) return i
         }
-        throw IOException("ترک مناسب پیدا نشد ($prefix)")
+        throw IOException("No suitable track found ($prefix)")
     }
 
     private fun copySamples(ex: MediaExtractor, muxer: MediaMuxer, track: Int) {
