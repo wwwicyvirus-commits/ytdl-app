@@ -340,6 +340,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------ YouTube
+    private val onWait: (String) -> Unit = { msg -> ui.post { setStatus(msg) } }
     private var lastT = 0L
     private var lastB = 0L
     private var speed = 0.0
@@ -387,19 +388,19 @@ class MainActivity : AppCompatActivity() {
                     val a = YtSource.pickAudio(info, audioSuffix)
                         ?: throw IllegalStateException("Seda peida nashod")
                     finalFile = File(tmp, "$title.$audioSuffix")
-                    YtSource.download(a.content, finalFile) { d, t -> report("Seda", d, t, 0, 100) }
+                    YtSource.download(a.content, finalFile, onWait) { d, t -> report("Seda", d, t, 0, 100) }
                 } else {
                     val plan = YtSource.plan(info, target)
                         ?: throw IllegalStateException("Stream mounaseb peida nashod")
                     if (plan.audio == null) {
                         finalFile = File(tmp, "$title.mp4")
-                        YtSource.download(plan.video.content, finalFile) { d, t -> report("Video", d, t, 0, 100) }
+                        YtSource.download(plan.video.content, finalFile, onWait) { d, t -> report("Video", d, t, 0, 100) }
                     } else {
                         val aFile = File(tmp, "a.${if (plan.webm) "webm" else "m4a"}")
                         val vFile = File(tmp, "v.${if (plan.webm) "webm" else "mp4"}")
-                        YtSource.download(plan.audio.content, aFile) { d, t -> report("Seda", d, t, 0, 10) }
+                        YtSource.download(plan.audio.content, aFile, onWait) { d, t -> report("Seda", d, t, 0, 10) }
                         lastT = 0L; lastB = 0L
-                        YtSource.download(plan.video.content, vFile) { d, t -> report("Video ${plan.height}p", d, t, 10, 85) }
+                        YtSource.download(plan.video.content, vFile, onWait) { d, t -> report("Video ${plan.height}p", d, t, 10, 85) }
                         ui.post { progress.progress = 96; setStatus("Dar hale tarkib video va seda...") }
                         finalFile = File(tmp, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
                         YtSource.mux(vFile, aFile, finalFile, plan.webm)
@@ -434,6 +435,10 @@ class MainActivity : AppCompatActivity() {
         req.addOption("--no-playlist")
         req.addOption("-o", "${tmp.absolutePath}/%(title).120B.%(ext)s")
         req.addOption("--embed-metadata")
+        req.addOption("--retries", "30")
+        req.addOption("--fragment-retries", "30")
+        req.addOption("--retry-sleep", "3")
+        req.addOption("--socket-timeout", "30")
         if (audio) {
             req.addOption("-f", "ba/b")
             req.addOption("-x")

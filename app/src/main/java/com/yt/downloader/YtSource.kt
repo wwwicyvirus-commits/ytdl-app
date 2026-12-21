@@ -113,14 +113,21 @@ object YtSource {
         return Plan(v, null, false, heightOf(v))
     }
 
-    // ---- chunked download (googlevideo throttles single big requests) ----
-    fun download(url: String, out: File, onProgress: (Long, Long) -> Unit) {
-        val chunk = 4L * 1024 * 1024
+    // ---- chunked download, resumes by itself after network drops ----
+    fun download(
+        url: String,
+        out: File,
+        onWait: (String) -> Unit = {},
+        onProgress: (Long, Long) -> Unit
+    ) {
+        val chunk = 2L * 1024 * 1024
         var pos = 0L
         var total = -1L
-        out.outputStream().use { os ->
-            val buf = ByteArray(64 * 1024)
-            while (total < 0 || pos < total) {
+        var fails = 0
+        out.delete()
+        val buf = ByteArray(64 * 1024)
+        while (total < 0 || pos < total) {
+            try {
                 val req = Request.Builder().url(url)
                     .header("Range", "bytes=$pos-${pos + chunk - 1}")
                     .header("User-Agent", NpDownloader.USER_AGENT)
@@ -128,6 +135,7 @@ object YtSource {
                 var got = 0L
                 NpDownloader.client.newCall(req).execute().use { r ->
                     if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                    if (r.code == 200 && pos > 0) throw IOException("Server Range ro nadad")
                     if (total < 0) {
                         val cr = r.header("Content-Range")
                         total = if (r.code == 206 && cr != null) {
@@ -137,19 +145,29 @@ object YtSource {
                         }
                     }
                     val body = r.body ?: throw IOException("Pasokh khali")
-                    body.byteStream().use { ins ->
-                        while (true) {
-                            val n = ins.read(buf)
-                            if (n < 0) break
-                            os.write(buf, 0, n)
-                            pos += n
-                            got += n
-                            onProgress(pos, total)
+                    java.io.FileOutputStream(out, true).use { os ->
+                        body.byteStream().use { ins ->
+                            while (true) {
+                                val n = ins.read(buf)
+                                if (n < 0) break
+                                os.write(buf, 0, n)
+                                pos += n
+                                got += n
+                                onProgress(pos, total)
+                            }
                         }
                     }
                 }
                 if (got == 0L) throw IOException("Download motevaghef shod")
+                fails = 0
                 if (total < 0) break
+            } catch (e: IOException) {
+                // bytes already written are kept: pos is the real file size, so we continue from it
+                pos = out.length()
+                fails++
+                if (fails > 40) throw e
+                onWait("Ertebat ghat shod, talash mojadad ($fails)...")
+                Thread.sleep(minOf(1000L * fails, 5000L))
             }
         }
     }
