@@ -22,7 +22,7 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel(this)
-        startForeground(ID, build(this, "Dar hale download...", 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        startForeground(ID, build(this, "در حال دانلود...", 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ytdl:download").apply {
@@ -47,7 +47,7 @@ class DownloadService : Service() {
             val nm = c.getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CH) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CH, "Download", NotificationManager.IMPORTANCE_LOW)
+                    NotificationChannel(CH, "دانلود", NotificationManager.IMPORTANCE_LOW)
                 )
             }
         }
