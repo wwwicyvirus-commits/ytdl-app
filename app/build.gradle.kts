@@ -11,8 +11,8 @@ android {
         applicationId = "com.yt.downloader"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -57,4 +57,6 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.4")
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
 }

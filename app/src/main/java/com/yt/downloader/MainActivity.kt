@@ -124,7 +124,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
             setPadding(dp(16), dp(40), dp(16), dp(16))
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
 
         root.addView(TextView(this).apply {
@@ -134,7 +133,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(textC)
         })
         root.addView(TextView(this).apply {
-            text = "لینک را پیست کن یا از یوتیوب Share بزن"
+            text = "Link ro paste kon ya az YouTube Share bezan"
             textSize = 13f
             setTextColor(Color.parseColor("#9AA0B4"))
             setPadding(0, dp(2), 0, dp(12))
@@ -152,8 +151,8 @@ class MainActivity : AppCompatActivity() {
 
         val tabGray = Color.parseColor("#2E3345")
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val tabDl = mkButton("دانلود", accent)
-        val tabLib = mkButton("فایل‌ها", tabGray)
+        val tabDl = mkButton("Download", accent)
+        val tabLib = mkButton("Fileha", tabGray)
         tabs.addView(tabDl)
         tabs.addView(tabLib)
         root.addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -183,8 +182,8 @@ class MainActivity : AppCompatActivity() {
         }
         linkCard.addView(linkInput, LinearLayout.LayoutParams(-1, -2))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pasteBtn = mkButton("پیست", Color.parseColor("#2E3345"))
-        fetchBtn = mkButton("دریافت اطلاعات", accent)
+        val pasteBtn = mkButton("Paste", Color.parseColor("#2E3345"))
+        fetchBtn = mkButton("Gereftan etelaat", accent)
         pasteBtn.setOnClickListener { pasteClipboard() }
         fetchBtn.setOnClickListener { fetchInfo() }
         row.addView(pasteBtn); row.addView(fetchBtn)
@@ -209,21 +208,21 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(4))
         }
 
-        optionsBox.addView(label("نوع"))
+        optionsBox.addView(label("Noe"))
         typeGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            addView(mkRadio("ویدیو", 1001)); addView(mkRadio("فقط صدا", 1002))
+            addView(mkRadio("Video", 1001)); addView(mkRadio("Faghat seda", 1002))
             check(1001)
         }
         optionsBox.addView(typeGroup)
 
-        val qLabel = label("کیفیت ویدیو")
+        val qLabel = label("Keyfiat video")
         optionsBox.addView(qLabel)
         qualityGroup = RadioGroup(this)
         optionsBox.addView(qualityGroup)
         rebuildQualities(defaultQualities)
 
-        val aLabel = label("فرمت صدا")
+        val aLabel = label("Format seda")
         aLabel.visibility = View.GONE
         optionsBox.addView(aLabel)
         audioGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL; visibility = View.GONE }
@@ -240,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         downloadBtn = Button(this).apply {
-            text = "دانلود"
+            text = "Download"
             setTextColor(Color.WHITE); isAllCaps = false; textSize = 16f
             background = rounded(accent)
             setOnClickListener { startDownload() }
@@ -287,14 +286,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initEngine() {
-        setStatus("در حال آماده‌سازی موتور...")
+        setStatus("Dar hale amade kardan moteor...")
         thread {
             try {
                 YoutubeDL.getInstance().init(applicationContext)
                 FFmpeg.getInstance().init(applicationContext)
                 ready = true
                 ui.post {
-                    setStatus("آماده است.")
+                    setStatus("Amade ast.")
                     if (pendingFetch) { pendingFetch = false; fetchInfo() }
                 }
                 // update yt-dlp in background (best effort)
@@ -302,7 +301,7 @@ class MainActivity : AppCompatActivity() {
                     YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
                 } catch (_: Exception) {}
             } catch (e: Exception) {
-                ui.post { setStatus("خطا در شروع: ${e.message}") }
+                ui.post { setStatus("Khata dar shoru: ${e.message}") }
             }
         }
     }
@@ -314,7 +313,7 @@ class MainActivity : AppCompatActivity() {
         val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         val url = extractUrl(t)
         if (url == null) {
-            Toast.makeText(this, "کلیپ‌بورد لینک ندارد", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Clipboard link nadare", Toast.LENGTH_SHORT).show()
         } else {
             linkInput.setText(url)
             fetchInfo()
@@ -328,18 +327,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun fetchInfo() {
         val url = currentUrl()
-        if (url == null) { Toast.makeText(this, "لینک نامعتبر است", Toast.LENGTH_SHORT).show(); return }
+        if (url == null) { Toast.makeText(this, "Link na-motabar", Toast.LENGTH_SHORT).show(); return }
         if (busy) return
         val yt = YtSource.isYoutube(url)
         if (!yt && !ready) {
             pendingFetch = true
-            setStatus("کمی صبر کن، موتور آماده می‌شود...")
+            setStatus("Sabr kon, moteor amade mishavad...")
             return
         }
         busy = true
         infoText.text = ""
         optionsBox.visibility = View.GONE
-        setStatus("در حال دریافت اطلاعات...")
+        setStatus("Dar hale gereftan etelaat...")
         thread {
             try {
                 if (yt) {
@@ -353,7 +352,7 @@ class MainActivity : AppCompatActivity() {
                         applyAudioMode(true)
                         infoText.text = "${info.name}${fmtDur(info.duration)}"
                         optionsBox.visibility = View.VISIBLE
-                        setStatus("کیفیت را انتخاب کن و دانلود را بزن.")
+                        setStatus("Keyfiat ro entekhab kon va Download bezan.")
                     }
                 } else {
                     val req = YoutubeDLRequest(url)
@@ -367,11 +366,11 @@ class MainActivity : AppCompatActivity() {
                         applyAudioMode(false)
                         infoText.text = "${info.title}${fmtDur(dur)}"
                         optionsBox.visibility = View.VISIBLE
-                        setStatus("کیفیت را انتخاب کن و دانلود را بزن.")
+                        setStatus("Keyfiat ro entekhab kon va Download bezan.")
                     }
                 }
             } catch (e: Exception) {
-                ui.post { setStatus("خطا: ${e.message}") }
+                ui.post { setStatus("Khata: ${e.message}") }
             } finally {
                 busy = false
             }
@@ -421,7 +420,7 @@ class MainActivity : AppCompatActivity() {
         progress.progress = 0
         progress.visibility = View.VISIBLE
         downloadBtn.isEnabled = false
-        setStatus("در حال شروع...")
+        setStatus("Dar hale shoru...")
         lastT = 0L; lastB = 0L; speed = 0.0
         DownloadService.start(applicationContext)
         val tmp = File(cacheDir, "yt_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -431,36 +430,36 @@ class MainActivity : AppCompatActivity() {
                 val finalFile: File
                 if (audio) {
                     val a = YtSource.pickAudio(info, audioSuffix)
-                        ?: throw IllegalStateException("صدا پیدا نشد")
+                        ?: throw IllegalStateException("Seda peida nashod")
                     finalFile = File(tmp, "$title.$audioSuffix")
-                    YtSource.download(a.content, finalFile, onWait) { d, t -> report("صدا", d, t, 0, 100) }
+                    YtSource.download(a.content, finalFile, onWait) { d, t -> report("Seda", d, t, 0, 100) }
                 } else {
                     val plan = YtSource.plan(info, target)
-                        ?: throw IllegalStateException("کیفیت مناسب پیدا نشد")
+                        ?: throw IllegalStateException("Stream mounaseb peida nashod")
                     if (plan.audio == null) {
                         finalFile = File(tmp, "$title.mp4")
-                        YtSource.download(plan.video.content, finalFile, onWait) { d, t -> report("ویدیو", d, t, 0, 100) }
+                        YtSource.download(plan.video.content, finalFile, onWait) { d, t -> report("Video", d, t, 0, 100) }
                     } else {
                         val aFile = File(tmp, "a.${if (plan.webm) "webm" else "m4a"}")
                         val vFile = File(tmp, "v.${if (plan.webm) "webm" else "mp4"}")
-                        YtSource.download(plan.audio.content, aFile, onWait) { d, t -> report("صدا", d, t, 0, 10) }
+                        YtSource.download(plan.audio.content, aFile, onWait) { d, t -> report("Seda", d, t, 0, 10) }
                         lastT = 0L; lastB = 0L
-                        YtSource.download(plan.video.content, vFile, onWait) { d, t -> report("ویدیو ${plan.height}p", d, t, 10, 85) }
-                        ui.post { progress.progress = 96; setStatus("در حال ترکیب تصویر و صدا...") }
-                        DownloadService.update(applicationContext, "در حال ترکیب تصویر و صدا...", 96)
+                        YtSource.download(plan.video.content, vFile, onWait) { d, t -> report("Video ${plan.height}p", d, t, 10, 85) }
+                        ui.post { progress.progress = 96; setStatus("Dar hale tarkib video va seda...") }
+                        DownloadService.update(applicationContext, "Dar hale tarkib video va seda...", 96)
                         finalFile = File(tmp, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
                         YtSource.mux(vFile, aFile, finalFile, plan.webm)
                         vFile.delete(); aFile.delete()
                     }
                 }
                 saveToDownloads(finalFile, audio)
-                DownloadService.done(applicationContext, "تمام شد: ${finalFile.name}")
+                DownloadService.done(applicationContext, "Tamam shod: ${finalFile.name}")
                 ui.post {
                     progress.progress = 100
-                    setStatus("تمام شد ✔  Download/YT/${finalFile.name}")
+                    setStatus("Tamam shod ✔  Download/YT/${finalFile.name}")
                 }
             } catch (e: Exception) {
-                ui.post { setStatus("خطا: ${e.message ?: e.javaClass.simpleName}") }
+                ui.post { setStatus("Khata: ${e.message ?: e.javaClass.simpleName}") }
             } finally {
                 tmp.deleteRecursively()
                 DownloadService.stop(applicationContext)
@@ -503,28 +502,28 @@ class MainActivity : AppCompatActivity() {
         progress.progress = 0
         progress.visibility = View.VISIBLE
         downloadBtn.isEnabled = false
-        setStatus("در حال دانلود...")
+        setStatus("Dar hale download...")
         val pid = UUID.randomUUID().toString()
         thread {
             try {
                 YoutubeDL.getInstance().execute(req, pid) { p, eta, _ ->
                     ui.post {
                         progress.progress = p.toInt().coerceIn(0, 100)
-                        setStatus("${p.toInt()}%   ·   ${eta} ثانیه مانده")
+                        setStatus("${p.toInt()}%   ·   ${eta}s baghi")
                     }
-                    DownloadService.update(applicationContext, "${p.toInt()}%  ·  ${eta} ثانیه مانده", p.toInt())
+                    DownloadService.update(applicationContext, "${p.toInt()}%  ·  ${eta}s baghi", p.toInt())
                 }
                 val files = tmp.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
                 val main = files.maxByOrNull { it.length() }
-                    ?: throw IllegalStateException("فایلی ساخته نشد")
+                    ?: throw IllegalStateException("File sakhte nashod")
                 saveToDownloads(main, audio)
-                DownloadService.done(applicationContext, "تمام شد: ${main.name}")
+                DownloadService.done(applicationContext, "Tamam shod: ${main.name}")
                 ui.post {
                     progress.progress = 100
-                    setStatus("تمام شد ✔  Download/YT/${main.name}")
+                    setStatus("Tamam shod ✔  Download/YT/${main.name}")
                 }
             } catch (e: Exception) {
-                ui.post { setStatus("خطا: ${e.message}") }
+                ui.post { setStatus("Khata: ${e.message}") }
             } finally {
                 tmp.deleteRecursively()
                 DownloadService.stop(applicationContext)
@@ -552,7 +551,7 @@ class MainActivity : AppCompatActivity() {
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/YT")
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("ذخیره در Downloads انجام نشد")
+            ?: throw IllegalStateException("Nashod dar Downloads zakhire kard")
         contentResolver.openOutputStream(uri)?.use { out ->
             src.inputStream().use { it.copyTo(out) }
         }
