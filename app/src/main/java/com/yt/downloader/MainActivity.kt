@@ -1,12 +1,15 @@
 package com.yt.downloader
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -65,6 +68,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         initEngine()
         handleIntent(intent)
     }
@@ -361,6 +369,7 @@ class MainActivity : AppCompatActivity() {
             progress.progress = overall
             setStatus("$label $pct%   ·   $sp MB/s")
         }
+        DownloadService.update(applicationContext, "$label $pct%  ·  $sp MB/s", overall)
     }
 
     private fun safeName(s: String): String =
@@ -379,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         downloadBtn.isEnabled = false
         setStatus("Dar hale shoru...")
         lastT = 0L; lastB = 0L; speed = 0.0
+        DownloadService.start(applicationContext)
         val tmp = File(cacheDir, "yt_${System.currentTimeMillis()}").apply { mkdirs() }
         thread {
             try {
@@ -402,12 +412,14 @@ class MainActivity : AppCompatActivity() {
                         lastT = 0L; lastB = 0L
                         YtSource.download(plan.video.content, vFile, onWait) { d, t -> report("Video ${plan.height}p", d, t, 10, 85) }
                         ui.post { progress.progress = 96; setStatus("Dar hale tarkib video va seda...") }
+                        DownloadService.update(applicationContext, "Dar hale tarkib video va seda...", 96)
                         finalFile = File(tmp, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
                         YtSource.mux(vFile, aFile, finalFile, plan.webm)
                         vFile.delete(); aFile.delete()
                     }
                 }
                 saveToDownloads(finalFile, audio)
+                DownloadService.done(applicationContext, "Tamam shod: ${finalFile.name}")
                 ui.post {
                     progress.progress = 100
                     setStatus("Tamam shod ✔  Download/YT/${finalFile.name}")
@@ -416,6 +428,7 @@ class MainActivity : AppCompatActivity() {
                 ui.post { setStatus("Khata: ${e.message ?: e.javaClass.simpleName}") }
             } finally {
                 tmp.deleteRecursively()
+                DownloadService.stop(applicationContext)
                 busy = false
                 ui.post { downloadBtn.isEnabled = true }
             }
@@ -430,6 +443,7 @@ class MainActivity : AppCompatActivity() {
         val audio = typeGroup.checkedRadioButtonId == 1002
         val qIdx = qualityGroup.checkedRadioButtonId - 2000
         val aIdx = audioGroup.checkedRadioButtonId - 3000
+        DownloadService.start(applicationContext)
         val tmp = File(cacheDir, "dl_${System.currentTimeMillis()}").apply { mkdirs() }
         val req = YoutubeDLRequest(url)
         req.addOption("--no-playlist")
@@ -463,11 +477,13 @@ class MainActivity : AppCompatActivity() {
                         progress.progress = p.toInt().coerceIn(0, 100)
                         setStatus("${p.toInt()}%   ·   ${eta}s baghi")
                     }
+                    DownloadService.update(applicationContext, "${p.toInt()}%  ·  ${eta}s baghi", p.toInt())
                 }
                 val files = tmp.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
                 val main = files.maxByOrNull { it.length() }
                     ?: throw IllegalStateException("File sakhte nashod")
                 saveToDownloads(main, audio)
+                DownloadService.done(applicationContext, "Tamam shod: ${main.name}")
                 ui.post {
                     progress.progress = 100
                     setStatus("Tamam shod ✔  Download/YT/${main.name}")
@@ -476,6 +492,7 @@ class MainActivity : AppCompatActivity() {
                 ui.post { setStatus("Khata: ${e.message}") }
             } finally {
                 tmp.deleteRecursively()
+                DownloadService.stop(applicationContext)
                 busy = false
                 ui.post { downloadBtn.isEnabled = true }
             }
