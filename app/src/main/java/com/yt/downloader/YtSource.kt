@@ -18,6 +18,9 @@ import java.nio.ByteBuffer
 /** Thrown when the user pauses or cancels a download. */
 class StopException : RuntimeException("stopped")
 
+/** The direct link stopped working (expired): a fresh one must be requested. */
+class LinkExpiredException : IOException("link expired")
+
 class PlItem(val url: String, val title: String, val dur: Long)
 
 /** YouTube path: NewPipeExtractor for info + direct download, MediaMuxer to join video and audio. */
@@ -28,6 +31,10 @@ object YtSource {
 
     @Volatile
     private var inited = false
+
+    /** Set by the app: true while the phone has a network. */
+    @Volatile
+    var netOk: () -> Boolean = { true }
 
     fun init() {
         if (!inited) {
@@ -166,6 +173,7 @@ object YtSource {
                 var got = 0L
                 NpDownloader.client.newCall(req).execute().use { r ->
                     if (r.code == 416) { done = true; return@use }
+                    if (r.code == 403 || r.code == 404 || r.code == 410) throw LinkExpiredException()
                     if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
                     if (r.code == 200 && pos > 0) {
                         // server ignored Range: start the file again
@@ -199,13 +207,24 @@ object YtSource {
                 if (got == 0L) throw IOException("Download stalled")
                 fails = 0
                 if (total < 0) break
+            } catch (e: LinkExpiredException) {
+                throw e
             } catch (e: IOException) {
                 // bytes already written are kept: pos is the real file size, so we continue from it
                 pos = if (out.exists()) out.length() else 0L
-                fails++
-                if (fails > 40) throw e
-                onWait("Connection lost, retrying ($fails)...")
-                Thread.sleep(minOf(1000L * fails, 5000L))
+                var waited = false
+                while (!netOk() && !shouldStop()) {
+                    waited = true
+                    onWait(T["wait_net"])
+                    Thread.sleep(2000)
+                }
+                if (shouldStop()) throw StopException()
+                if (!waited) {
+                    fails++
+                    if (fails > 40) throw e
+                    onWait(String.format(T["retrying"], fails))
+                    Thread.sleep(minOf(1000L shl minOf(fails - 1, 5), 20000L))
+                }
             }
         }
     }

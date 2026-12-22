@@ -64,6 +64,7 @@ class SettingsPage(private val act: MainActivity, private val pal: Pal) {
         })
         box.addView(about, LinearLayout.LayoutParams(-1, -2))
 
+        view.isSaveFromParentEnabled = false
         view.addView(box)
         sync()
         themeGroup.setOnCheckedChangeListener { _, id -> if (!syncing) act.changeSetting(id - 11, null) }

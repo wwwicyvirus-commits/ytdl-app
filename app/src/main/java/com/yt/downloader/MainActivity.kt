@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -96,7 +97,7 @@ class MainActivity : AppCompatActivity() {
     private class Job(
         val url: String,
         val title: String,
-        val yt: Boolean,
+        var yt: Boolean,
         val audio: Boolean,
         val target: Int,
         val audioFmt: String
@@ -104,6 +105,9 @@ class MainActivity : AppCompatActivity() {
         var status = 0 // 0 waiting, 1 running, 2 done, 3 failed / paused
         var info: StreamInfo? = null
         var infoAt = 0L
+        var altTried = false
+        var autoResume = false
+        var skip = false
     }
 
     private val queue = ArrayList<Job>()
@@ -135,6 +139,10 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !pal.dark
         }
         curQualities = defaultQualities
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            YtSource.netOk = { try { cm.activeNetwork != null } catch (e: Exception) { true } }
+        } catch (_: Exception) {}
         buildUi()
         if (Prefs.onboarded(this) && Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -418,6 +426,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Called by the Settings tab. */
     fun changeSetting(theme: Int?, lang: String?) {
+        if ((theme == null || theme == Prefs.theme(this)) && (lang == null || lang == Prefs.lang(this))) return
         if (dlState != DlState.IDLE || queue.any { it.status == 0 }) {
             Toast.makeText(this, T["busy_settings"], Toast.LENGTH_LONG).show()
             settings.sync()
@@ -843,7 +852,8 @@ class MainActivity : AppCompatActivity() {
     private fun endRun(job: Job, finished: Boolean, dir: File) {
         val cancelled = cancelReq
         if (finished || cancelled) dir.deleteRecursively()
-        val more = (finished || cancelled) && queue.any { it !== job && it.status == 0 }
+        val more = job.autoResume ||
+            ((finished || cancelled || job.skip) && queue.any { it !== job && it.status == 0 })
         if (!more) {
             DownloadService.stop(applicationContext)
             serviceOn = false
@@ -865,7 +875,36 @@ class MainActivity : AppCompatActivity() {
                 dlState = DlState.PAUSED
                 renderQueue()
                 updateButtons()
+                if (job.autoResume) {
+                    // switched to the other engine: carry on by itself
+                    job.autoResume = false
+                    runJob(job)
+                } else if (job.skip) {
+                    // this video can never download (private / removed / age): go on with the next one
+                    job.skip = false
+                    current = null
+                    dlState = DlState.IDLE
+                    renderQueue()
+                    updateButtons()
+                    startNext()
+                }
             }
+        }
+    }
+
+    /** Decide what a failure means: other engine, skip this video, or stop and show a short message. */
+    private fun onFail(job: Job, e: Exception) {
+        val msg = friendly(e)
+        if (job.yt && !job.altTried && ready && msg != T["err_net"]) {
+            job.altTried = true
+            job.yt = false
+            job.autoResume = true
+            ui.post { setStatus(T["fallback"]) }
+            return
+        }
+        if (msg == T["err_unavail"] || msg == T["err_age"]) job.skip = true
+        ui.post {
+            setStatus(String.format(if (job.skip) T["error"] else T["err_retry"], msg))
         }
     }
 
@@ -900,12 +939,41 @@ class MainActivity : AppCompatActivity() {
 
     private fun pausedMsg() = ui.post { if (!cancelReq) setStatus(T["paused"]) }
 
+    private fun ytFiles(info: StreamInfo, job: Job, dir: File): File {
+        val audioSuffix = if (job.audioFmt == "opus") "webm" else "m4a"
+        val title = safeName(info.name ?: job.title)
+        val lblA = T["audio_l"]
+        val lblV = T["video_l"]
+        if (job.audio) {
+            val a = YtSource.pickAudio(info, audioSuffix)
+                ?: throw IllegalStateException(T["no_audio"])
+            val f = File(dir, "$title.$audioSuffix")
+            YtSource.download(a.content, f, onWait, shouldStop) { d, t -> report(lblA, d, t, 0, 100) }
+            return f
+        }
+        val plan = YtSource.plan(info, job.target)
+            ?: throw IllegalStateException(T["no_stream"])
+        if (plan.audio == null) {
+            val f = File(dir, "$title.mp4")
+            YtSource.download(plan.video.content, f, onWait, shouldStop) { d, t -> report(lblV, d, t, 0, 100) }
+            return f
+        }
+        val aFile = File(dir, "a.${if (plan.webm) "webm" else "m4a"}")
+        val vFile = File(dir, "v.${if (plan.webm) "webm" else "mp4"}")
+        YtSource.download(plan.audio.content, aFile, onWait, shouldStop) { d, t -> report(lblA, d, t, 0, 10) }
+        lastT = 0L; lastB = 0L
+        YtSource.download(plan.video.content, vFile, onWait, shouldStop) { d, t -> report("$lblV ${plan.height}p", d, t, 10, 85) }
+        ui.post { progress.progress = 96; setStatus(T["merging"]) }
+        DownloadService.update(applicationContext, T["merging"], 96)
+        val f = File(dir, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
+        YtSource.mux(vFile, aFile, f, plan.webm)
+        return f
+    }
+
     private fun startYtDownload(job: Job) {
         val url = job.url
-        val audio = job.audio
-        val target = job.target
         val audioSuffix = if (job.audioFmt == "opus") "webm" else "m4a"
-        val dir = workDir("yt|$url|$audio|$target|$audioSuffix")
+        val dir = workDir("yt|$url|${job.audio}|${job.target}|$audioSuffix")
         beginRun(dir)
         setStatus(T["starting"])
         thread {
@@ -913,41 +981,29 @@ class MainActivity : AppCompatActivity() {
             try {
                 // stream links expire after a few hours, so refresh them when stale
                 val cur = job.info
-                val info: StreamInfo =
+                var info: StreamInfo =
                     if (cur == null || System.currentTimeMillis() - job.infoAt > 30 * 60 * 1000L) {
                         val n = YtSource.fetch(url)
                         job.info = n
                         job.infoAt = System.currentTimeMillis()
                         n
                     } else cur
-                val title = safeName(info.name ?: job.title)
-                val lblA = T["audio_l"]
-                val lblV = T["video_l"]
-                val finalFile: File
-                if (audio) {
-                    val a = YtSource.pickAudio(info, audioSuffix)
-                        ?: throw IllegalStateException(T["no_audio"])
-                    finalFile = File(dir, "$title.$audioSuffix")
-                    YtSource.download(a.content, finalFile, onWait, shouldStop) { d, t -> report(lblA, d, t, 0, 100) }
-                } else {
-                    val plan = YtSource.plan(info, target)
-                        ?: throw IllegalStateException(T["no_stream"])
-                    if (plan.audio == null) {
-                        finalFile = File(dir, "$title.mp4")
-                        YtSource.download(plan.video.content, finalFile, onWait, shouldStop) { d, t -> report(lblV, d, t, 0, 100) }
-                    } else {
-                        val aFile = File(dir, "a.${if (plan.webm) "webm" else "m4a"}")
-                        val vFile = File(dir, "v.${if (plan.webm) "webm" else "mp4"}")
-                        YtSource.download(plan.audio.content, aFile, onWait, shouldStop) { d, t -> report(lblA, d, t, 0, 10) }
-                        lastT = 0L; lastB = 0L
-                        YtSource.download(plan.video.content, vFile, onWait, shouldStop) { d, t -> report("$lblV ${plan.height}p", d, t, 10, 85) }
-                        ui.post { progress.progress = 96; setStatus(T["merging"]) }
-                        DownloadService.update(applicationContext, T["merging"], 96)
-                        finalFile = File(dir, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
-                        YtSource.mux(vFile, aFile, finalFile, plan.webm)
+                var out: File? = null
+                var tries = 0
+                while (out == null) {
+                    try {
+                        out = ytFiles(info, job, dir)
+                    } catch (e: LinkExpiredException) {
+                        tries++
+                        if (tries > 3) throw e
+                        ui.post { setStatus(T["refresh_link"]) }
+                        info = YtSource.fetch(url)
+                        job.info = info
+                        job.infoAt = System.currentTimeMillis()
                     }
                 }
-                saveToDownloads(finalFile, audio)
+                val finalFile: File = out ?: throw IllegalStateException(T["no_output"])
+                saveToDownloads(finalFile, job.audio)
                 DownloadService.done(applicationContext, finalFile.name)
                 finished = true
                 ui.post {
@@ -957,8 +1013,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: StopException) {
                 pausedMsg()
             } catch (e: Exception) {
-                if (pauseReq || cancelReq) pausedMsg()
-                else ui.post { setStatus(String.format(T["err_retry"], friendly(e))) }
+                if (pauseReq || cancelReq) pausedMsg() else onFail(job, e)
             } finally {
                 endRun(job, finished, dir)
             }
@@ -1021,8 +1076,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: StopException) {
                 pausedMsg()
             } catch (e: Exception) {
-                if (pauseReq || cancelReq) pausedMsg()
-                else ui.post { setStatus(String.format(T["err_retry"], friendly(e))) }
+                if (pauseReq || cancelReq) pausedMsg() else onFail(job, e)
             } finally {
                 currentPid = null
                 endRun(job, finished, dir)
