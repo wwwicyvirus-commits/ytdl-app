@@ -6,12 +6,19 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import okhttp3.Request
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+
+/** Thrown when the user pauses or cancels a download. */
+class StopException : RuntimeException("stopped")
+
+class PlItem(val url: String, val title: String, val dur: Long)
 
 /** YouTube path: NewPipeExtractor for info + direct download, MediaMuxer to join video and audio. */
 object YtSource {
@@ -39,6 +46,28 @@ object YtSource {
     }
 
     fun fetch(url: String): StreamInfo = StreamInfo.getInfo(url)
+
+    fun isPlaylistUrl(url: String): Boolean {
+        val path = try { java.net.URI(url).path ?: "" } catch (e: Exception) { "" }
+        return isYoutube(url) && path.startsWith("/playlist")
+    }
+
+    /** Playlist name and its videos (up to [max]). */
+    fun playlist(url: String, max: Int = 300): Pair<String, List<PlItem>> {
+        val info = PlaylistInfo.getInfo(url)
+        val out = ArrayList<PlItem>()
+        for (s in info.relatedItems) out.add(PlItem(s.url, s.name ?: "", s.duration))
+        var page = info.nextPage
+        try {
+            while (page != null && out.size < max) {
+                val pg = PlaylistInfo.getMoreItems(ServiceList.YouTube, url, page)
+                for (s in pg.items) out.add(PlItem(s.url, s.name ?: "", s.duration))
+                page = pg.nextPage
+            }
+        } catch (e: Exception) {
+        }
+        return Pair(info.name ?: "Playlist", out)
+    }
 
     // ---- small reflection helpers (so a renamed getter cannot break the build) ----
     private fun callStr(o: Any, m: String): String? = try {
@@ -113,20 +142,22 @@ object YtSource {
         return Plan(v, null, false, heightOf(v))
     }
 
-    // ---- chunked download, resumes by itself after network drops ----
+    // ---- chunked download: resumes from the file size, stops when asked ----
     fun download(
         url: String,
         out: File,
         onWait: (String) -> Unit = {},
+        shouldStop: () -> Boolean = { false },
         onProgress: (Long, Long) -> Unit
     ) {
         val chunk = 2L * 1024 * 1024
-        var pos = 0L
+        var pos = if (out.exists()) out.length() else 0L
         var total = -1L
         var fails = 0
-        out.delete()
+        var done = false
         val buf = ByteArray(64 * 1024)
-        while (total < 0 || pos < total) {
+        while (!done && (total < 0 || pos < total)) {
+            if (shouldStop()) throw StopException()
             try {
                 val req = Request.Builder().url(url)
                     .header("Range", "bytes=$pos-${pos + chunk - 1}")
@@ -134,8 +165,13 @@ object YtSource {
                     .build()
                 var got = 0L
                 NpDownloader.client.newCall(req).execute().use { r ->
+                    if (r.code == 416) { done = true; return@use }
                     if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                    if (r.code == 200 && pos > 0) throw IOException("Server refused to resume")
+                    if (r.code == 200 && pos > 0) {
+                        // server ignored Range: start the file again
+                        out.delete()
+                        pos = 0L
+                    }
                     if (total < 0) {
                         val cr = r.header("Content-Range")
                         total = if (r.code == 206 && cr != null) {
@@ -148,6 +184,7 @@ object YtSource {
                     java.io.FileOutputStream(out, true).use { os ->
                         body.byteStream().use { ins ->
                             while (true) {
+                                if (shouldStop()) throw StopException()
                                 val n = ins.read(buf)
                                 if (n < 0) break
                                 os.write(buf, 0, n)
@@ -158,12 +195,13 @@ object YtSource {
                         }
                     }
                 }
+                if (done) break
                 if (got == 0L) throw IOException("Download stalled")
                 fails = 0
                 if (total < 0) break
             } catch (e: IOException) {
                 // bytes already written are kept: pos is the real file size, so we continue from it
-                pos = out.length()
+                pos = if (out.exists()) out.length() else 0L
                 fails++
                 if (fails > 40) throw e
                 onWait("Connection lost, retrying ($fails)...")

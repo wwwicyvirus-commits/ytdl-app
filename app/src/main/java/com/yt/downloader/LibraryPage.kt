@@ -22,7 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import kotlin.concurrent.thread
 
 /** "Fileha" tab: lists what was downloaded into Download/YT and plays it. */
-class LibraryPage(private val act: AppCompatActivity) {
+class LibraryPage(private val act: AppCompatActivity, private val pal: Pal) {
 
     companion object {
         const val REQ_DELETE = 77
@@ -34,11 +34,11 @@ class LibraryPage(private val act: AppCompatActivity) {
         val isAudio get() = mime.startsWith("audio/")
     }
 
-    private val accent = Color.parseColor("#FFC800")
-    private val gray = Color.parseColor("#262626")
-    private val card = Color.parseColor("#161616")
-    private val textC = Color.parseColor("#ECECF1")
-    private val sub = Color.parseColor("#9A9A9A")
+    private val accent = pal.accentTxt
+    private val gray = pal.neutral
+    private val card = pal.card
+    private val textC = pal.text
+    private val sub = pal.sub
 
     private var all: List<Item> = emptyList()
     private var shown: List<Item> = emptyList()
@@ -77,26 +77,34 @@ class LibraryPage(private val act: AppCompatActivity) {
             })
             val wrap = LinearLayout(act).apply { setPadding(0, dp(4), 0, dp(4)) }
             wrap.addView(row, LinearLayout.LayoutParams(-1, -2))
+            Fonts.apply(wrap)
             return wrap
         }
     }
 
     private fun info(i: Item): String {
         val parts = ArrayList<String>()
-        parts.add(if (i.isVideo) "Video" else "Audio")
-        parts.add("%.1f MB".format(i.size / 1048576.0))
+        parts.add(if (i.isVideo) T["video"] else T["audio"])
+        parts.add(String.format(java.util.Locale.US, "%.1f MB", i.size / 1048576.0))
         if (i.durMs > 0) {
             val s = i.durMs / 1000
-            parts.add("${s / 60}:${"%02d".format(s % 60)}")
+            parts.add(String.format(java.util.Locale.US, "%d:%02d", s / 60, s % 60))
         }
         return parts.joinToString("  \u00B7  ")
     }
 
     init {
+        view.addView(TextView(act).apply {
+            text = T["files"]
+            textSize = 24f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(textC)
+            setPadding(0, 0, 0, dp(10))
+        })
         val bar = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("All", "Video", "Audio").forEachIndexed { idx, label ->
+        listOf(T["all"], T["video"], T["audio"]).forEachIndexed { idx, label ->
             val b = Button(act).apply {
-                text = label; isAllCaps = false; setTextColor(Color.WHITE); textSize = 14f
+                text = label; isAllCaps = false; setTextColor(pal.text); textSize = 14f
                 setOnClickListener { filter = idx; applyFilter() }
             }
             filterBtns.add(b)
@@ -105,8 +113,8 @@ class LibraryPage(private val act: AppCompatActivity) {
         view.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
         permBtn.apply {
-            text = "Allow file access (to see earlier downloads)"
-            isAllCaps = false; setTextColor(Color.WHITE); textSize = 13f
+            text = T["perm_btn"]
+            isAllCaps = false; setTextColor(pal.text); textSize = 13f
             background = rounded(gray)
             visibility = View.GONE
             setOnClickListener { act.requestPermissions(perms(), REQ_PERM) }
@@ -114,7 +122,7 @@ class LibraryPage(private val act: AppCompatActivity) {
         view.addView(permBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(6) })
 
         empty.apply {
-            text = "Nothing downloaded yet."
+            text = T["nothing"]
             setTextColor(sub); textSize = 14f
             setPadding(dp(8), dp(24), dp(8), 0)
             visibility = View.GONE
@@ -130,6 +138,7 @@ class LibraryPage(private val act: AppCompatActivity) {
         }
         view.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         styleFilters()
+        Fonts.apply(view)
     }
 
     private fun perms(): Array<String> =
@@ -143,7 +152,7 @@ class LibraryPage(private val act: AppCompatActivity) {
     private fun styleFilters() {
         filterBtns.forEachIndexed { i, b ->
             val on = i == filter
-            b.background = if (on) rounded(Color.parseColor("#262626"), 20) else null
+            b.background = if (on) rounded(pal.neutral, 20) else null
             b.setTextColor(if (on) accent else sub)
         }
     }
@@ -211,7 +220,7 @@ class LibraryPage(private val act: AppCompatActivity) {
     private fun options(item: Item) {
         AlertDialog.Builder(act)
             .setTitle(item.name.substringBeforeLast('.'))
-            .setItems(arrayOf("Share", "Delete")) { _, which ->
+            .setItems(arrayOf(T["share"], T["delete"])) { _, which ->
                 if (which == 0) share(item) else delete(item)
             }
             .show()
@@ -223,19 +232,19 @@ class LibraryPage(private val act: AppCompatActivity) {
             putExtra(Intent.EXTRA_STREAM, item.uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        act.startActivity(Intent.createChooser(i, "Share"))
+        act.startActivity(Intent.createChooser(i, T["share"]))
     }
 
     private fun delete(item: Item) {
         try {
             val n = act.contentResolver.delete(item.uri, null, null)
-            if (n > 0) refresh() else Toast.makeText(act, "Could not delete", Toast.LENGTH_SHORT).show()
+            if (n > 0) refresh() else Toast.makeText(act, T["cant_delete"], Toast.LENGTH_SHORT).show()
         } catch (e: SecurityException) {
             if (Build.VERSION.SDK_INT >= 30) {
                 val pi = MediaStore.createDeleteRequest(act.contentResolver, listOf(item.uri))
                 act.startIntentSenderForResult(pi.intentSender, REQ_DELETE, null, 0, 0, 0)
             } else {
-                Toast.makeText(act, "Could not delete", Toast.LENGTH_SHORT).show()
+                Toast.makeText(act, T["cant_delete"], Toast.LENGTH_SHORT).show()
             }
         }
     }

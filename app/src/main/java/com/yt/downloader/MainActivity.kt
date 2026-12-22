@@ -6,8 +6,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -19,9 +19,11 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -33,18 +35,20 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowInsetsControllerCompat
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
     private val ui = Handler(Looper.getMainLooper())
-    private val textC = Color.parseColor("#ECECF1")
+    private lateinit var pal: Pal
     private lateinit var linkInput: EditText
     private lateinit var infoText: TextView
     private lateinit var statusText: TextView
@@ -54,35 +58,96 @@ class MainActivity : AppCompatActivity() {
     private lateinit var qualityGroup: RadioGroup
     private lateinit var audioGroup: RadioGroup
     private lateinit var downloadBtn: Button
+    private lateinit var pauseBtn: Button
+    private lateinit var cancelBtn: Button
+    private lateinit var transportRow: LinearLayout
+    private lateinit var queueBox: LinearLayout
+    private lateinit var plBox: LinearLayout
     private lateinit var fetchBtn: Button
     private lateinit var library: LibraryPage
+    private lateinit var settings: SettingsPage
+    private var onboarding: Onboarding? = null
     private var ready = false
-    private var busy = false
+    private var fetching = false
     private var pendingFetch = false
+    private var tab = 0
+    private var savedTab = 0
 
     // YouTube (NewPipe) state
     private var ytMode = false
     private var ytInfo: StreamInfo? = null
+    private var curTitle = ""
 
-    private val defaultQualities = listOf(
-        "Best" to 0, "2160p" to 2160, "1440p" to 1440, "1080p" to 1080,
-        "720p" to 720, "480p" to 480, "360p" to 360, "240p" to 240
-    )
-    private var curQualities: List<Pair<String, Int>> = defaultQualities
+    // playlist state
+    private var plMode = false
+    private var plYt = false
+    private var plItems: List<PlItem> = emptyList()
+    private val plChecks = ArrayList<CheckBox>()
+
+    private val defaultQualities: List<Pair<String, Int>>
+        get() = listOf(
+            T["best"] to 0, "2160p" to 2160, "1440p" to 1440, "1080p" to 1080,
+            "720p" to 720, "480p" to 480, "360p" to 360, "240p" to 240
+        )
+    private var curQualities: List<Pair<String, Int>> = emptyList()
     private val audios = listOf("mp3", "m4a", "opus", "flac")
+
+    // ------------------------------------------------------------------ queue model
+    private class Job(
+        val url: String,
+        val title: String,
+        val yt: Boolean,
+        val audio: Boolean,
+        val target: Int,
+        val audioFmt: String
+    ) {
+        var status = 0 // 0 waiting, 1 running, 2 done, 3 failed / paused
+        var info: StreamInfo? = null
+        var infoAt = 0L
+    }
+
+    private val queue = ArrayList<Job>()
+    private var current: Job? = null
+
+    override fun attachBaseContext(base: Context) {
+        T.init(base)
+        super.attachBaseContext(Lang.wrap(base))
+    }
+
+    override fun applyOverrideConfiguration(overrideConfiguration: Configuration?) {
+        if (overrideConfiguration != null && baseContext != null) {
+            val uiMode = overrideConfiguration.uiMode
+            overrideConfiguration.setTo(baseContext.resources.configuration)
+            overrideConfiguration.uiMode = uiMode
+        }
+        super.applyOverrideConfiguration(overrideConfiguration)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
+        Fonts.load(this)
+        pal = AppTheme.of(this)
+        savedTab = savedInstanceState?.getInt("tab") ?: 0
+        window.statusBarColor = pal.bg
+        window.navigationBarColor = pal.nav
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !pal.dark
+            isAppearanceLightNavigationBars = !pal.dark
+        }
+        curQualities = defaultQualities
         buildUi()
-        if (Build.VERSION.SDK_INT >= 33 &&
+        if (Prefs.onboarded(this) && Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         initEngine()
         handleIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", tab)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -95,6 +160,7 @@ class MainActivity : AppCompatActivity() {
             val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: return
             val url = extractUrl(text) ?: return
             linkInput.setText(url)
+            showTab(0)
             fetchInfo()
         }
     }
@@ -108,7 +174,7 @@ class MainActivity : AppCompatActivity() {
         setColor(color); cornerRadius = dp(r).toFloat()
     }
 
-    private fun mkButton(label: String, color: Int, textColor: Int = Color.WHITE): Button = Button(this).apply {
+    private fun mkButton(label: String, color: Int, textColor: Int): Button = Button(this).apply {
         text = label
         setTextColor(textColor)
         isAllCaps = false
@@ -118,57 +184,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun mkRadio(t: String, id: Int) = RadioButton(this).apply {
-        text = t; this.id = id; setTextColor(textC)
+        text = t; this.id = id; setTextColor(pal.text)
         buttonTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(Color.parseColor("#FFC800"), Color.parseColor("#777777"))
+            intArrayOf(pal.accentTxt, pal.hint)
         )
     }
 
-    private fun buildUi() {
-        val bg = Color.parseColor("#0B0B0B")
-        val card = Color.parseColor("#161616")
-        val accent = Color.parseColor("#FFC800")
+    // single-page tab switcher
+    private lateinit var scroll: ScrollView
+    private lateinit var navItems: List<LinearLayout>
 
+    private fun paintNav(item: LinearLayout, on: Boolean) {
+        val c = if (on) pal.accentTxt else pal.hint
+        (item.getChildAt(0) as ImageView).setColorFilter(c)
+        (item.getChildAt(1) as TextView).apply {
+            setTextColor(c)
+            setTypeface(typeface, if (on) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    private fun showTab(t: Int) {
+        tab = t
+        scroll.visibility = if (t == 0) View.VISIBLE else View.GONE
+        library.view.visibility = if (t == 1) View.VISIBLE else View.GONE
+        settings.view.visibility = if (t == 2) View.VISIBLE else View.GONE
+        navItems.forEachIndexed { i, n -> paintNav(n, i == t) }
+        if (t == 1) library.refresh()
+    }
+
+    private fun buildUi() {
+        val outer = FrameLayout(this)
+        outer.layoutDirection = if (T.fa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bg)
+            setBackgroundColor(pal.bg)
         }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(40), dp(16), dp(8))
         }
 
-        body.addView(TextView(this).apply {
-            text = "▶  YT Downloader"
-            textSize = 24f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textC)
-        })
-        body.addView(TextView(this).apply {
-            text = "Paste a link or share it from YouTube"
-            textSize = 13f
-            setTextColor(Color.parseColor("#9A9A9A"))
-            setPadding(0, dp(2), 0, dp(12))
-        })
-
-        val scroll = ScrollView(this)
+        scroll = ScrollView(this)
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(content)
-        library = LibraryPage(this)
+        library = LibraryPage(this, pal)
+        settings = SettingsPage(this, pal)
         val pages = FrameLayout(this)
         pages.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         pages.addView(library.view, FrameLayout.LayoutParams(-1, -1))
-        library.view.visibility = View.GONE
+        pages.addView(settings.view, FrameLayout.LayoutParams(-1, -1))
         body.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // bottom navigation bar (icon + label)
-        val navOn = accent
-        val navOff = Color.parseColor("#777777")
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#000000"))
+            setBackgroundColor(pal.nav)
             setPadding(0, dp(8), 0, dp(10))
         }
         fun navItem(icon: Int, label: String): LinearLayout = LinearLayout(this).apply {
@@ -179,87 +251,97 @@ class MainActivity : AppCompatActivity() {
                 text = label; textSize = 12f; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(2), 0, 0)
             })
         }
-        val navDl = navItem(R.drawable.ic_nav_download, "Download")
-        val navLib = navItem(R.drawable.ic_nav_files, "Files")
-        nav.addView(navDl, LinearLayout.LayoutParams(0, -2, 1f))
-        nav.addView(navLib, LinearLayout.LayoutParams(0, -2, 1f))
+        val items = listOf(
+            navItem(R.drawable.ic_nav_download, T["download"]),
+            navItem(R.drawable.ic_nav_files, T["files"]),
+            navItem(R.drawable.ic_nav_settings, T["settings"])
+        )
+        navItems = items
+        items.forEachIndexed { i, n ->
+            nav.addView(n, LinearLayout.LayoutParams(0, -2, 1f))
+            n.setOnClickListener { showTab(i) }
+        }
         root.addView(nav, LinearLayout.LayoutParams(-1, -2))
-        fun paint(item: LinearLayout, on: Boolean) {
-            val c = if (on) navOn else navOff
-            (item.getChildAt(0) as ImageView).setColorFilter(c)
-            (item.getChildAt(1) as TextView).apply {
-                setTextColor(c)
-                setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
-            }
-        }
-        fun showTab(lib: Boolean) {
-            scroll.visibility = if (lib) View.GONE else View.VISIBLE
-            library.view.visibility = if (lib) View.VISIBLE else View.GONE
-            paint(navDl, !lib)
-            paint(navLib, lib)
-            if (lib) library.refresh()
-        }
-        navDl.setOnClickListener { showTab(false) }
-        navLib.setOnClickListener { showTab(true) }
-        showTab(false)
 
         // link card
         val linkCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card)
+            background = rounded(pal.card)
             setPadding(dp(12), dp(12), dp(12), dp(8))
         }
         linkInput = EditText(this).apply {
             hint = "https://..."
-            setHintTextColor(Color.parseColor("#777777"))
-            setTextColor(textC)
+            setHintTextColor(pal.hint)
+            setTextColor(pal.text)
             inputType = InputType.TYPE_TEXT_VARIATION_URI
-            background = rounded(Color.parseColor("#0B0B0B"), 10)
+            textDirection = View.TEXT_DIRECTION_LTR
+            background = rounded(pal.bg, 10)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         linkCard.addView(linkInput, LinearLayout.LayoutParams(-1, -2))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pasteBtn = mkButton("Paste", Color.parseColor("#262626"))
-        fetchBtn = mkButton("Get info", accent, Color.BLACK)
+        val pasteBtn = mkButton(T["paste"], pal.neutral, pal.text)
+        fetchBtn = mkButton(T["get_info"], pal.accent, pal.onAccent)
         pasteBtn.setOnClickListener { pasteClipboard() }
         fetchBtn.setOnClickListener { fetchInfo() }
         row.addView(pasteBtn); row.addView(fetchBtn)
         linkCard.addView(row)
+        content.addView(TextView(this).apply {
+            text = "▶  YT Downloader"
+            textSize = 24f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(pal.text)
+        })
+        content.addView(TextView(this).apply {
+            text = T["app_sub"]
+            textSize = 13f
+            setTextColor(pal.sub)
+            setPadding(0, dp(2), 0, dp(12))
+        })
         content.addView(linkCard, LinearLayout.LayoutParams(-1, -2))
 
         infoText = TextView(this).apply {
-            setTextColor(textC); textSize = 15f
+            setTextColor(pal.text); textSize = 15f
             setPadding(dp(4), dp(12), dp(4), dp(4))
         }
         content.addView(infoText)
 
+        // playlist checklist
+        plBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.card)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
+        }
+        content.addView(plBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+
         // options card
         optionsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card)
+            background = rounded(pal.card)
             setPadding(dp(12), dp(12), dp(12), dp(12))
             visibility = View.GONE
         }
         fun label(t: String) = TextView(this).apply {
-            text = t; setTextColor(Color.parseColor("#9A9A9A")); textSize = 13f
+            text = t; setTextColor(pal.sub); textSize = 13f
             setPadding(0, dp(8), 0, dp(4))
         }
 
-        optionsBox.addView(label("Type"))
+        optionsBox.addView(label(T["type"]))
         typeGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            addView(mkRadio("Video", 1001)); addView(mkRadio("Audio only", 1002))
+            addView(mkRadio(T["video"], 1001)); addView(mkRadio(T["audio_only"], 1002))
             check(1001)
         }
         optionsBox.addView(typeGroup)
 
-        val qLabel = label("Video quality")
+        val qLabel = label(T["vq"])
         optionsBox.addView(qLabel)
         qualityGroup = RadioGroup(this)
         optionsBox.addView(qualityGroup)
         rebuildQualities(defaultQualities)
 
-        val aLabel = label("Audio format")
+        val aLabel = label(T["af"])
         aLabel.visibility = View.GONE
         optionsBox.addView(aLabel)
         audioGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL; visibility = View.GONE }
@@ -276,10 +358,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         downloadBtn = Button(this).apply {
-            text = "Download"
-            setTextColor(Color.BLACK); isAllCaps = false; textSize = 16f
-            background = rounded(accent)
-            setOnClickListener { startDownload() }
+            text = T["download"]
+            setTextColor(pal.onAccent); isAllCaps = false; textSize = 16f
+            background = rounded(pal.accent)
+            setOnClickListener { onAddClick() }
         }
         optionsBox.addView(downloadBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(12) })
         content.addView(optionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
@@ -287,8 +369,8 @@ class MainActivity : AppCompatActivity() {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; visibility = View.GONE
             val r = dp(10).toFloat()
-            val track = GradientDrawable().apply { cornerRadius = r; setColor(Color.parseColor("#262626")) }
-            val fill = GradientDrawable().apply { cornerRadius = r; setColor(accent) }
+            val track = GradientDrawable().apply { cornerRadius = r; setColor(pal.neutral) }
+            val fill = GradientDrawable().apply { cornerRadius = r; setColor(pal.accent) }
             val clip = ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL)
             progressDrawable = LayerDrawable(arrayOf<android.graphics.drawable.Drawable>(track, clip)).apply {
                 setId(0, android.R.id.background)
@@ -297,13 +379,53 @@ class MainActivity : AppCompatActivity() {
         }
         content.addView(progress, LinearLayout.LayoutParams(-1, dp(16)).apply { topMargin = dp(16) })
         statusText = TextView(this).apply {
-            setTextColor(Color.parseColor("#9A9A9A")); textSize = 13f
+            setTextColor(pal.sub); textSize = 13f
             gravity = Gravity.START
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }
         content.addView(statusText)
 
-        setContentView(root)
+        // pause / resume + cancel for the running download
+        transportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        pauseBtn = mkButton(T["pause"], pal.accent, pal.onAccent)
+        cancelBtn = mkButton(T["cancel"], pal.neutral, pal.text)
+        pauseBtn.setOnClickListener { onPauseClick() }
+        cancelBtn.setOnClickListener { requestStop(true) }
+        transportRow.addView(pauseBtn)
+        transportRow.addView(cancelBtn)
+        content.addView(transportRow, LinearLayout.LayoutParams(-1, -2))
+
+        queueBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(queueBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(16) })
+
+        outer.addView(root, FrameLayout.LayoutParams(-1, -1))
+        if (!Prefs.onboarded(this)) {
+            val ob = Onboarding(this, pal, Prefs.step(this)) {
+                onboarding?.let { outer.removeView(it.view) }
+                onboarding = null
+                library.refresh()
+            }
+            onboarding = ob
+            outer.addView(ob.view, FrameLayout.LayoutParams(-1, -1))
+        }
+        setContentView(outer)
+        showTab(savedTab.coerceIn(0, 2))
+        Fonts.apply(root)
+    }
+
+    /** Called by the Settings tab. */
+    fun changeSetting(theme: Int?, lang: String?) {
+        if (dlState != DlState.IDLE || queue.any { it.status == 0 }) {
+            Toast.makeText(this, T["busy_settings"], Toast.LENGTH_LONG).show()
+            settings.sync()
+            return
+        }
+        theme?.let { Prefs.setTheme(this, it) }
+        lang?.let { Prefs.setLang(this, it) }
+        recreate()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -314,6 +436,7 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == LibraryPage.REQ_PERM) library.refresh()
+        if (requestCode == Onboarding.REQ) onboarding?.finish()
     }
 
     private fun rebuildQualities(list: List<Pair<String, Int>>) {
@@ -321,6 +444,7 @@ class MainActivity : AppCompatActivity() {
         qualityGroup.removeAllViews()
         list.forEachIndexed { idx, (n, _) -> qualityGroup.addView(mkRadio(n, 2000 + idx)) }
         qualityGroup.check(2000)
+        Fonts.apply(qualityGroup)
     }
 
     /** YouTube (NewPipe) can only give M4A/OPUS without conversion, so MP3/FLAC are hidden. */
@@ -331,14 +455,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initEngine() {
-        setStatus("Preparing engine...")
+        setStatus(T["preparing"])
         thread {
             try {
                 YoutubeDL.getInstance().init(applicationContext)
                 FFmpeg.getInstance().init(applicationContext)
                 ready = true
                 ui.post {
-                    setStatus("Ready.")
+                    setStatus(T["ready"])
                     if (pendingFetch) { pendingFetch = false; fetchInfo() }
                 }
                 // update yt-dlp in background (best effort)
@@ -346,7 +470,7 @@ class MainActivity : AppCompatActivity() {
                     YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
                 } catch (_: Exception) {}
             } catch (e: Exception) {
-                ui.post { setStatus("Startup error: ${e.message}") }
+                ui.post { setStatus(String.format(T["startup_err"], e.message ?: "")) }
             }
         }
     }
@@ -358,7 +482,7 @@ class MainActivity : AppCompatActivity() {
         val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         val url = extractUrl(t)
         if (url == null) {
-            Toast.makeText(this, "No link in clipboard", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, T["no_link_clip"], Toast.LENGTH_SHORT).show()
         } else {
             linkInput.setText(url)
             fetchInfo()
@@ -368,62 +492,338 @@ class MainActivity : AppCompatActivity() {
     private fun currentUrl(): String? = extractUrl(linkInput.text.toString())
 
     private fun fmtDur(sec: Long): String =
-        if (sec <= 0) "" else " (${sec / 60}:${"%02d".format(sec % 60)})"
+        if (sec <= 0) "" else String.format(Locale.US, " (%d:%02d)", sec / 60, sec % 60)
+
+    private val plRegex = Regex("playlist|/sets/|[?&]list=|/album/")
 
     private fun fetchInfo() {
         val url = currentUrl()
-        if (url == null) { Toast.makeText(this, "Invalid link", Toast.LENGTH_SHORT).show(); return }
-        if (busy) return
+        if (url == null) { Toast.makeText(this, T["invalid_link"], Toast.LENGTH_SHORT).show(); return }
+        if (fetching) return
         val yt = YtSource.isYoutube(url)
         if (!yt && !ready) {
             pendingFetch = true
-            setStatus("Please wait, the engine is getting ready...")
+            setStatus(T["wait_engine"])
             return
         }
-        busy = true
+        fetching = true
         infoText.text = ""
         optionsBox.visibility = View.GONE
-        setStatus("Fetching info...")
+        plBox.visibility = View.GONE
+        setStatus(T["fetching"])
         thread {
             try {
-                if (yt) {
+                if (yt && YtSource.isPlaylistUrl(url)) {
+                    YtSource.init()
+                    val (name, items) = YtSource.playlist(url)
+                    if (items.isEmpty()) throw IllegalStateException(T["pl_empty"])
+                    ui.post { showPlaylist(name, items, true) }
+                } else if (yt) {
                     YtSource.init()
                     val info = YtSource.fetch(url)
                     val hs = YtSource.heights(info)
                     ui.post {
+                        plMode = false
                         ytInfo = info
+                        curTitle = info.name ?: ""
                         ytMode = true
-                        rebuildQualities(listOf("Best" to 0) + hs.map { "${it}p" to it })
+                        rebuildQualities(listOf(T["best"] to 0) + hs.map { "${it}p" to it })
                         applyAudioMode(true)
                         infoText.text = "${info.name}${fmtDur(info.duration)}"
                         optionsBox.visibility = View.VISIBLE
-                        setStatus("Choose a quality and tap Download.")
+                        setStatus(T["choose_q"])
+                        updateButtons()
                     }
                 } else {
-                    val req = YoutubeDLRequest(url)
-                    req.addOption("--no-playlist")
-                    val info = YoutubeDL.getInstance().getInfo(req)
-                    val dur = info.duration.toLong()
-                    ui.post {
-                        ytInfo = null
-                        ytMode = false
-                        rebuildQualities(defaultQualities)
-                        applyAudioMode(false)
-                        infoText.text = "${info.title}${fmtDur(dur)}"
-                        optionsBox.visibility = View.VISIBLE
-                        setStatus("Choose a quality and tap Download.")
+                    var listed: List<PlItem> = emptyList()
+                    if (plRegex.containsMatchIn(url)) {
+                        try { listed = listNonYoutube(url) } catch (_: Exception) {}
+                    }
+                    if (listed.size > 1) {
+                        ui.post { showPlaylist(url.substringAfter("//").take(60), listed, false) }
+                    } else {
+                        val req = YoutubeDLRequest(url)
+                        req.addOption("--no-playlist")
+                        val info = YoutubeDL.getInstance().getInfo(req)
+                        val dur = info.duration.toLong()
+                        ui.post {
+                            plMode = false
+                            ytInfo = null
+                            curTitle = info.title ?: ""
+                            ytMode = false
+                            rebuildQualities(defaultQualities)
+                            applyAudioMode(false)
+                            infoText.text = "${info.title}${fmtDur(dur)}"
+                            optionsBox.visibility = View.VISIBLE
+                            setStatus(T["choose_q"])
+                            updateButtons()
+                        }
                     }
                 }
             } catch (e: Exception) {
-                ui.post { setStatus("Error: ${e.message}") }
+                ui.post { setStatus(String.format(T["error"], e.message ?: e.javaClass.simpleName)) }
             } finally {
-                busy = false
+                fetching = false
             }
         }
     }
 
-    private fun startDownload() {
-        if (ytMode && ytInfo != null) startYtDownload() else startYtDlpDownload()
+    private fun listNonYoutube(url: String): List<PlItem> {
+        val req = YoutubeDLRequest(url)
+        req.addOption("--flat-playlist")
+        req.addOption("--yes-playlist")
+        req.addOption("--playlist-end", "300")
+        req.addOption("--print", "%(title)s\t%(url)s")
+        val out = YoutubeDL.getInstance().execute(req).out
+        val res = ArrayList<PlItem>()
+        for (line in out.lines()) {
+            val parts = line.split("\t")
+            if (parts.size >= 2 && parts[1].startsWith("http")) res.add(PlItem(parts[1].trim(), parts[0].trim(), 0L))
+        }
+        return res
+    }
+
+    // ------------------------------------------------------------------ playlist UI
+    private fun checkedCount() = plChecks.count { it.isChecked }
+
+    private fun showPlaylist(name: String, items: List<PlItem>, yt: Boolean) {
+        plMode = true
+        plYt = yt
+        plItems = items
+        ytMode = yt
+        ytInfo = null
+        rebuildQualities(
+            if (yt) listOf(T["best"] to 0) + listOf(2160, 1440, 1080, 720, 480, 360, 240).map { "${it}p" to it }
+            else defaultQualities
+        )
+        applyAudioMode(yt)
+        infoText.text = String.format(Locale.US, T["pl_head"], name, items.size)
+        plBox.removeAllViews()
+        plChecks.clear()
+        val toggle = Button(this).apply {
+            text = T["select_none"]
+            isAllCaps = false; textSize = 13f; setTextColor(pal.text)
+            background = rounded(pal.neutral, 10)
+        }
+        toggle.setOnClickListener {
+            val target = plChecks.any { !it.isChecked }
+            plChecks.forEach { it.isChecked = target }
+            toggle.text = if (target) T["select_none"] else T["select_all"]
+            updateButtons()
+        }
+        plBox.addView(toggle, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
+        items.forEach { it0 ->
+            val cb = CheckBox(this).apply {
+                text = it0.title.ifEmpty { it0.url } + fmtDur(it0.dur)
+                setTextColor(pal.text); textSize = 14f
+                isChecked = true
+                buttonTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(pal.accentTxt, pal.hint)
+                )
+                setOnCheckedChangeListener { _, _ -> updateButtons() }
+            }
+            plChecks.add(cb)
+            plBox.addView(cb)
+        }
+        Fonts.apply(plBox)
+        plBox.visibility = View.VISIBLE
+        optionsBox.visibility = View.VISIBLE
+        setStatus(T["choose_pl"])
+        updateButtons()
+    }
+
+    // ------------------------------------------------------------------ queue + download control
+    private enum class DlState { IDLE, RUNNING, PAUSED }
+
+    private var dlState = DlState.IDLE
+    @Volatile private var pauseReq = false
+    @Volatile private var cancelReq = false
+    @Volatile private var currentPid: String? = null
+    @Volatile private var serviceOn = false
+    private var workDirCur: File? = null
+    private val shouldStop: () -> Boolean = { pauseReq || cancelReq }
+
+    private fun updateButtons() {
+        val idle = dlState == DlState.IDLE
+        downloadBtn.text = if (plMode) {
+            (if (idle) T["dl_sel"] else T["q_sel"]) + " (" + checkedCount() + ")"
+        } else {
+            if (idle) T["download"] else T["add_queue"]
+        }
+        pauseBtn.text = if (dlState == DlState.PAUSED) T["resume"] else T["pause"]
+        val stopping = dlState == DlState.RUNNING && (pauseReq || cancelReq)
+        pauseBtn.isEnabled = !stopping
+        cancelBtn.isEnabled = !stopping
+        transportRow.visibility = if (idle) View.GONE else View.VISIBLE
+        Fonts.apply(transportRow)
+        Fonts.apply(downloadBtn)
+    }
+
+    private fun renderQueue() {
+        queueBox.removeAllViews()
+        if (queue.isEmpty()) return
+        queueBox.addView(TextView(this).apply {
+            text = T["queue"]; setTextColor(pal.sub); textSize = 13f
+            setPadding(dp(4), dp(8), dp(4), dp(6))
+        })
+        for (j in queue.toList()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(pal.card, 12)
+                setPadding(dp(12), dp(8), dp(4), dp(8))
+            }
+            row.addView(TextView(this).apply {
+                text = when (j.status) { 0 -> "⏳"; 1 -> "⬇"; 2 -> "✔"; else -> "⚠" }
+                textSize = 15f
+                setTextColor(if (j.status == 2) pal.accentTxt else pal.text)
+                setPadding(0, 0, dp(10), 0)
+            })
+            row.addView(TextView(this).apply {
+                text = j.title.ifEmpty { j.url }
+                setTextColor(if (j.status == 2) pal.sub else pal.text); textSize = 14f
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(this).apply {
+                text = "✕"; textSize = 16f; setTextColor(pal.sub)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setOnClickListener { removeJob(j) }
+            })
+            queueBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        }
+        if (queue.any { it.status == 2 }) {
+            queueBox.addView(TextView(this).apply {
+                text = T["clear_done"]; setTextColor(pal.accentTxt); textSize = 13f
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                setOnClickListener { queue.removeAll { it.status == 2 }; renderQueue() }
+            })
+        }
+        Fonts.apply(queueBox)
+    }
+
+    private fun removeJob(j: Job) {
+        if (j === current) requestStop(true)
+        else { queue.remove(j); renderQueue(); updateButtons() }
+    }
+
+    private fun newJob(url: String, title: String, yt: Boolean): Job {
+        val audio = typeGroup.checkedRadioButtonId == 1002
+        val target = curQualities.getOrNull(qualityGroup.checkedRadioButtonId - 2000)?.second ?: 0
+        val aIdx = (audioGroup.checkedRadioButtonId - 3000).coerceIn(0, audios.size - 1)
+        return Job(url, title, yt, audio, target, audios[aIdx])
+    }
+
+    private fun onAddClick() {
+        var added = 0
+        if (plMode) {
+            plItems.forEachIndexed { i, it0 ->
+                if (plChecks.getOrNull(i)?.isChecked == true) {
+                    queue.add(newJob(it0.url, it0.title, plYt))
+                    added++
+                }
+            }
+            if (added == 0) { Toast.makeText(this, T["nothing_sel"], Toast.LENGTH_SHORT).show(); return }
+        } else {
+            val url = currentUrl() ?: return
+            val j = newJob(url, curTitle, ytMode && ytInfo != null)
+            if (j.yt) { j.info = ytInfo; j.infoAt = System.currentTimeMillis() }
+            queue.add(j)
+            added = 1
+        }
+        renderQueue()
+        if (dlState == DlState.IDLE) startNext()
+        else Toast.makeText(this, T["added"], Toast.LENGTH_SHORT).show()
+        updateButtons()
+    }
+
+    private fun onPauseClick() {
+        if (dlState == DlState.RUNNING) requestStop(false)
+        else if (dlState == DlState.PAUSED) current?.let { runJob(it) }
+    }
+
+    private fun startNext() {
+        if (dlState != DlState.IDLE) return
+        val j = queue.firstOrNull { it.status == 0 } ?: return
+        runJob(j)
+    }
+
+    private fun runJob(j: Job) {
+        current = j
+        j.status = 1
+        renderQueue()
+        if (j.yt) startYtDownload(j) else startYtDlpDownload(j)
+    }
+
+    private fun requestStop(cancel: Boolean) {
+        if (dlState == DlState.RUNNING) {
+            if (cancel) cancelReq = true else pauseReq = true
+            updateButtons()
+            setStatus(if (cancel) T["cancelling"] else T["pausing"])
+            currentPid?.let {
+                try { YoutubeDL.getInstance().destroyProcessById(it) } catch (_: Exception) {}
+            }
+        } else if (dlState == DlState.PAUSED && cancel) {
+            workDirCur?.deleteRecursively()
+            workDirCur = null
+            current?.let { queue.remove(it) }
+            current = null
+            dlState = DlState.IDLE
+            progress.progress = 0
+            progress.visibility = View.GONE
+            setStatus(T["cancelled"])
+            renderQueue()
+            updateButtons()
+            startNext()
+        }
+    }
+
+    /** Partial files live here, so a paused (or failed) download can continue from where it stopped. */
+    private fun workDir(key: String): File =
+        File(filesDir, "work/${Integer.toHexString(key.hashCode())}").apply { mkdirs() }
+
+    private fun beginRun(dir: File) {
+        val resuming = dlState == DlState.PAUSED
+        dlState = DlState.RUNNING
+        pauseReq = false
+        cancelReq = false
+        workDirCur = dir
+        if (!resuming) progress.progress = 0
+        progress.visibility = View.VISIBLE
+        updateButtons()
+        lastT = 0L; lastB = 0L; speed = 0.0
+        if (!serviceOn) {
+            try { DownloadService.start(applicationContext); serviceOn = true } catch (_: Exception) {}
+        }
+    }
+
+    private fun endRun(job: Job, finished: Boolean, dir: File) {
+        val cancelled = cancelReq
+        if (finished || cancelled) dir.deleteRecursively()
+        val more = (finished || cancelled) && queue.any { it !== job && it.status == 0 }
+        if (!more) {
+            DownloadService.stop(applicationContext)
+            serviceOn = false
+        }
+        ui.post {
+            if (finished || cancelled) {
+                if (finished) job.status = 2 else queue.remove(job)
+                current = null
+                dlState = DlState.IDLE
+                if (cancelled) {
+                    progress.visibility = View.GONE
+                    setStatus(T["cancelled"])
+                }
+                renderQueue()
+                updateButtons()
+                startNext()
+            } else {
+                job.status = 3
+                dlState = DlState.PAUSED
+                renderQueue()
+                updateButtons()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ YouTube
@@ -443,7 +843,7 @@ class MainActivity : AppCompatActivity() {
         lastT = now; lastB = done
         val pct = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
         val overall = (base + pct * span / 100).coerceIn(0, 100)
-        val sp = "%.1f".format(speed / 1048576.0)
+        val sp = String.format(Locale.US, "%.1f", speed / 1048576.0)
         ui.post {
             progress.progress = overall
             setStatus("$label $pct%   ·   $sp MB/s")
@@ -455,125 +855,134 @@ class MainActivity : AppCompatActivity() {
         s.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), " ").replace(Regex("\\s+"), " ").trim().take(100)
             .ifEmpty { "video" }
 
-    private fun startYtDownload() {
-        val info = ytInfo ?: return
-        if (busy) return
-        busy = true
-        val audio = typeGroup.checkedRadioButtonId == 1002
-        val target = curQualities.getOrNull(qualityGroup.checkedRadioButtonId - 2000)?.second ?: 0
-        val audioSuffix = if (audioGroup.checkedRadioButtonId == 3002) "webm" else "m4a"
-        progress.progress = 0
-        progress.visibility = View.VISIBLE
-        downloadBtn.isEnabled = false
-        setStatus("Starting...")
-        lastT = 0L; lastB = 0L; speed = 0.0
-        DownloadService.start(applicationContext)
-        val tmp = File(cacheDir, "yt_${System.currentTimeMillis()}").apply { mkdirs() }
+    private fun pausedMsg() = ui.post { if (!cancelReq) setStatus(T["paused"]) }
+
+    private fun startYtDownload(job: Job) {
+        val url = job.url
+        val audio = job.audio
+        val target = job.target
+        val audioSuffix = if (job.audioFmt == "opus") "webm" else "m4a"
+        val dir = workDir("yt|$url|$audio|$target|$audioSuffix")
+        beginRun(dir)
+        setStatus(T["starting"])
         thread {
+            var finished = false
             try {
-                val title = safeName(info.name)
+                // stream links expire after a few hours, so refresh them when stale
+                val cur = job.info
+                val info: StreamInfo =
+                    if (cur == null || System.currentTimeMillis() - job.infoAt > 30 * 60 * 1000L) {
+                        val n = YtSource.fetch(url)
+                        job.info = n
+                        job.infoAt = System.currentTimeMillis()
+                        n
+                    } else cur
+                val title = safeName(info.name ?: job.title)
+                val lblA = T["audio_l"]
+                val lblV = T["video_l"]
                 val finalFile: File
                 if (audio) {
                     val a = YtSource.pickAudio(info, audioSuffix)
-                        ?: throw IllegalStateException("No audio stream found")
-                    finalFile = File(tmp, "$title.$audioSuffix")
-                    YtSource.download(a.content, finalFile, onWait) { d, t -> report("Audio", d, t, 0, 100) }
+                        ?: throw IllegalStateException(T["no_audio"])
+                    finalFile = File(dir, "$title.$audioSuffix")
+                    YtSource.download(a.content, finalFile, onWait, shouldStop) { d, t -> report(lblA, d, t, 0, 100) }
                 } else {
                     val plan = YtSource.plan(info, target)
-                        ?: throw IllegalStateException("No suitable stream found")
+                        ?: throw IllegalStateException(T["no_stream"])
                     if (plan.audio == null) {
-                        finalFile = File(tmp, "$title.mp4")
-                        YtSource.download(plan.video.content, finalFile, onWait) { d, t -> report("Video", d, t, 0, 100) }
+                        finalFile = File(dir, "$title.mp4")
+                        YtSource.download(plan.video.content, finalFile, onWait, shouldStop) { d, t -> report(lblV, d, t, 0, 100) }
                     } else {
-                        val aFile = File(tmp, "a.${if (plan.webm) "webm" else "m4a"}")
-                        val vFile = File(tmp, "v.${if (plan.webm) "webm" else "mp4"}")
-                        YtSource.download(plan.audio.content, aFile, onWait) { d, t -> report("Audio", d, t, 0, 10) }
+                        val aFile = File(dir, "a.${if (plan.webm) "webm" else "m4a"}")
+                        val vFile = File(dir, "v.${if (plan.webm) "webm" else "mp4"}")
+                        YtSource.download(plan.audio.content, aFile, onWait, shouldStop) { d, t -> report(lblA, d, t, 0, 10) }
                         lastT = 0L; lastB = 0L
-                        YtSource.download(plan.video.content, vFile, onWait) { d, t -> report("Video ${plan.height}p", d, t, 10, 85) }
-                        ui.post { progress.progress = 96; setStatus("Merging video and audio...") }
-                        DownloadService.update(applicationContext, "Merging video and audio...", 96)
-                        finalFile = File(tmp, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
+                        YtSource.download(plan.video.content, vFile, onWait, shouldStop) { d, t -> report("$lblV ${plan.height}p", d, t, 10, 85) }
+                        ui.post { progress.progress = 96; setStatus(T["merging"]) }
+                        DownloadService.update(applicationContext, T["merging"], 96)
+                        finalFile = File(dir, "$title ${plan.height}p.${if (plan.webm) "webm" else "mp4"}")
                         YtSource.mux(vFile, aFile, finalFile, plan.webm)
-                        vFile.delete(); aFile.delete()
                     }
                 }
                 saveToDownloads(finalFile, audio)
-                DownloadService.done(applicationContext, "Done: ${finalFile.name}")
+                DownloadService.done(applicationContext, finalFile.name)
+                finished = true
                 ui.post {
                     progress.progress = 100
-                    setStatus("Done ✔  Download/YT/${finalFile.name}")
+                    setStatus(String.format(T["done"], "Download/YT/${finalFile.name}"))
                 }
+            } catch (e: StopException) {
+                pausedMsg()
             } catch (e: Exception) {
-                ui.post { setStatus("Error: ${e.message ?: e.javaClass.simpleName}") }
+                if (pauseReq || cancelReq) pausedMsg()
+                else ui.post { setStatus(String.format(T["err_retry"], e.message ?: e.javaClass.simpleName)) }
             } finally {
-                tmp.deleteRecursively()
-                DownloadService.stop(applicationContext)
-                busy = false
-                ui.post { downloadBtn.isEnabled = true }
+                endRun(job, finished, dir)
             }
         }
     }
 
     // ------------------------------------------------------------------ other sites (yt-dlp)
-    private fun startYtDlpDownload() {
-        val url = currentUrl() ?: return
-        if (busy) return
-        busy = true
-        val audio = typeGroup.checkedRadioButtonId == 1002
-        val qIdx = qualityGroup.checkedRadioButtonId - 2000
-        val aIdx = audioGroup.checkedRadioButtonId - 3000
-        DownloadService.start(applicationContext)
-        val tmp = File(cacheDir, "dl_${System.currentTimeMillis()}").apply { mkdirs() }
+    private fun startYtDlpDownload(job: Job) {
+        val url = job.url
+        val audio = job.audio
+        val h = job.target
+        val fmt = job.audioFmt
+        val dir = workDir("dl|$url|$audio|$h|$fmt")
+        beginRun(dir)
         val req = YoutubeDLRequest(url)
         req.addOption("--no-playlist")
-        req.addOption("-o", "${tmp.absolutePath}/%(title).120B.%(ext)s")
+        req.addOption("-o", "${dir.absolutePath}/%(title).120B.%(ext)s")
         req.addOption("--embed-metadata")
         req.addOption("--retries", "30")
         req.addOption("--fragment-retries", "30")
         req.addOption("--retry-sleep", "3")
         req.addOption("--socket-timeout", "30")
+        req.addOption("--continue")
         if (audio) {
             req.addOption("-f", "ba/b")
             req.addOption("-x")
-            req.addOption("--audio-format", audios[aIdx])
+            req.addOption("--audio-format", fmt)
             req.addOption("--audio-quality", "0")
-            if (audios[aIdx] != "opus" && audios[aIdx] != "flac") req.addOption("--embed-thumbnail")
+            if (fmt != "opus" && fmt != "flac") req.addOption("--embed-thumbnail")
         } else {
-            val h = curQualities.getOrNull(qIdx)?.second ?: 0
             val f = if (h == 0) "bv*+ba/b" else "bv*[height<=$h]+ba/b[height<=$h]/b"
             req.addOption("-f", f)
             req.addOption("--merge-output-format", "mp4")
         }
-        progress.progress = 0
-        progress.visibility = View.VISIBLE
-        downloadBtn.isEnabled = false
-        setStatus("Downloading...")
+        setStatus(T["starting"])
         val pid = UUID.randomUUID().toString()
+        currentPid = pid
+        val left = T["sec_left"]
         thread {
+            var finished = false
             try {
                 YoutubeDL.getInstance().execute(req, pid) { p, eta, _ ->
                     ui.post {
                         progress.progress = p.toInt().coerceIn(0, 100)
-                        setStatus("${p.toInt()}%   ·   ${eta}s left")
+                        setStatus("${p.toInt()}%   ·   ${eta}$left")
                     }
-                    DownloadService.update(applicationContext, "${p.toInt()}%  ·  ${eta}s left", p.toInt())
+                    DownloadService.update(applicationContext, "${p.toInt()}%  ·  ${eta}$left", p.toInt())
                 }
-                val files = tmp.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
+                if (pauseReq || cancelReq) throw StopException()
+                val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
                 val main = files.maxByOrNull { it.length() }
-                    ?: throw IllegalStateException("No output file was created")
+                    ?: throw IllegalStateException(T["no_output"])
                 saveToDownloads(main, audio)
-                DownloadService.done(applicationContext, "Done: ${main.name}")
+                DownloadService.done(applicationContext, main.name)
+                finished = true
                 ui.post {
                     progress.progress = 100
-                    setStatus("Done ✔  Download/YT/${main.name}")
+                    setStatus(String.format(T["done"], "Download/YT/${main.name}"))
                 }
+            } catch (e: StopException) {
+                pausedMsg()
             } catch (e: Exception) {
-                ui.post { setStatus("Error: ${e.message}") }
+                if (pauseReq || cancelReq) pausedMsg()
+                else ui.post { setStatus(String.format(T["err_retry"], e.message ?: e.javaClass.simpleName)) }
             } finally {
-                tmp.deleteRecursively()
-                DownloadService.stop(applicationContext)
-                busy = false
-                ui.post { downloadBtn.isEnabled = true }
+                currentPid = null
+                endRun(job, finished, dir)
             }
         }
     }
@@ -596,7 +1005,7 @@ class MainActivity : AppCompatActivity() {
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/YT")
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("Could not save to Downloads")
+            ?: throw IllegalStateException(T["save_fail"])
         contentResolver.openOutputStream(uri)?.use { out ->
             src.inputStream().use { it.copyTo(out) }
         }

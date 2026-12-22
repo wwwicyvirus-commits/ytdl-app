@@ -20,6 +20,17 @@ jobs:
         with:
           gradle-version: 8.9
 
+      - name: Download Persian font (Vazirmatn)
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          for f in Regular Bold; do
+            for u in "https://cdn.jsdelivr.net/npm/vazirmatn@33.0.3/fonts/ttf/Vazirmatn-$f.ttf" "https://cdn.jsdelivr.net/npm/vazirmatn/fonts/ttf/Vazirmatn-$f.ttf" "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-$f.ttf"; do
+              curl -fsSL "$u" -o "app/src/main/assets/fonts/Vazirmatn-$f.ttf" && [ "$(stat -c%s app/src/main/assets/fonts/Vazirmatn-$f.ttf)" -gt 50000 ] && break
+              rm -f "app/src/main/assets/fonts/Vazirmatn-$f.ttf"
+            done
+          done
+          ls -la app/src/main/assets/fonts || true
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
