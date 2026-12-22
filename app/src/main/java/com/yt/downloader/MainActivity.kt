@@ -475,6 +475,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Turns a long technical error into one short line with the fix. */
+    private fun friendly(e: Throwable): String {
+        var m = ""
+        var t: Throwable? = e
+        var n = 0
+        while (t != null && n < 5) {
+            m += " " + (t.message ?: "") + " " + t.javaClass.simpleName
+            t = t.cause
+            n++
+        }
+        val l = m.lowercase()
+        return when {
+            "html document" in l || "expected json" in l -> T["err_html"]
+            "sign in" in l || "login_required" in l || "not a bot" in l || "blocked" in l -> T["err_bot"]
+            "unknownhost" in l || "unable to resolve" in l || "timeout" in l ||
+                "failed to connect" in l || "connection" in l || "ssl" in l -> T["err_net"]
+            "age" in l && "restrict" in l -> T["err_age"]
+            "private" in l || "unavailable" in l || "removed" in l || "not available" in l -> T["err_unavail"]
+            else -> T["err_generic"]
+        }
+    }
+
     private fun setStatus(s: String) { statusText.text = s }
 
     private fun pasteClipboard() {
@@ -561,7 +583,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
-                ui.post { setStatus(String.format(T["error"], e.message ?: e.javaClass.simpleName)) }
+                ui.post { setStatus(String.format(T["error"], friendly(e))) }
             } finally {
                 fetching = false
             }
@@ -682,12 +704,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderQueue() {
         queueBox.removeAllViews()
-        if (queue.isEmpty()) return
+        val shown = queue.filter { it.status != 1 }
+        if (shown.isEmpty()) return
         queueBox.addView(TextView(this).apply {
             text = T["queue"]; setTextColor(pal.sub); textSize = 13f
             setPadding(dp(4), dp(8), dp(4), dp(6))
         })
-        for (j in queue.toList()) {
+        for (j in shown) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -935,7 +958,7 @@ class MainActivity : AppCompatActivity() {
                 pausedMsg()
             } catch (e: Exception) {
                 if (pauseReq || cancelReq) pausedMsg()
-                else ui.post { setStatus(String.format(T["err_retry"], e.message ?: e.javaClass.simpleName)) }
+                else ui.post { setStatus(String.format(T["err_retry"], friendly(e))) }
             } finally {
                 endRun(job, finished, dir)
             }
@@ -999,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
                 pausedMsg()
             } catch (e: Exception) {
                 if (pauseReq || cancelReq) pausedMsg()
-                else ui.post { setStatus(String.format(T["err_retry"], e.message ?: e.javaClass.simpleName)) }
+                else ui.post { setStatus(String.format(T["err_retry"], friendly(e))) }
             } finally {
                 currentPid = null
                 endRun(job, finished, dir)
