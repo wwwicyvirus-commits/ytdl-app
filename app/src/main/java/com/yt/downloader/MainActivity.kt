@@ -519,8 +519,22 @@ class MainActivity : AppCompatActivity() {
                     if (items.isEmpty()) throw IllegalStateException(T["pl_empty"])
                     ui.post { showPlaylist(name, items, true) }
                 } else if (yt) {
-                    YtSource.init()
-                    val info = YtSource.fetch(url)
+                    var np: StreamInfo? = null
+                    try {
+                        YtSource.init()
+                        np = YtSource.fetch(url)
+                    } catch (e: Exception) {
+                        // NewPipe failed (YouTube changed something): try yt-dlp, which updates itself
+                        ui.post { setStatus(T["fallback"]) }
+                        var w = 0
+                        while (!ready && w < 40) { Thread.sleep(500); w++ }
+                        if (!ready) throw e
+                        try { fetchViaYtDlp(url) } catch (e2: Exception) {
+                            throw IllegalStateException((e.message ?: "") + "\n" + (e2.message ?: ""))
+                        }
+                    }
+                    val info = np
+                    if (info != null) {
                     val hs = YtSource.heights(info)
                     ui.post {
                         plMode = false
@@ -534,6 +548,7 @@ class MainActivity : AppCompatActivity() {
                         setStatus(T["choose_q"])
                         updateButtons()
                     }
+                    }
                 } else {
                     var listed: List<PlItem> = emptyList()
                     if (plRegex.containsMatchIn(url)) {
@@ -542,22 +557,7 @@ class MainActivity : AppCompatActivity() {
                     if (listed.size > 1) {
                         ui.post { showPlaylist(url.substringAfter("//").take(60), listed, false) }
                     } else {
-                        val req = YoutubeDLRequest(url)
-                        req.addOption("--no-playlist")
-                        val info = YoutubeDL.getInstance().getInfo(req)
-                        val dur = info.duration.toLong()
-                        ui.post {
-                            plMode = false
-                            ytInfo = null
-                            curTitle = info.title ?: ""
-                            ytMode = false
-                            rebuildQualities(defaultQualities)
-                            applyAudioMode(false)
-                            infoText.text = "${info.title}${fmtDur(dur)}"
-                            optionsBox.visibility = View.VISIBLE
-                            setStatus(T["choose_q"])
-                            updateButtons()
-                        }
+                        fetchViaYtDlp(url)
                     }
                 }
             } catch (e: Exception) {
@@ -565,6 +565,26 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 fetching = false
             }
+        }
+    }
+
+    /** Single-video info through yt-dlp (other sites, and YouTube fallback). Runs on a worker thread. */
+    private fun fetchViaYtDlp(url: String) {
+        val req = YoutubeDLRequest(url)
+        req.addOption("--no-playlist")
+        val info = YoutubeDL.getInstance().getInfo(req)
+        val dur = info.duration.toLong()
+        ui.post {
+            plMode = false
+            ytInfo = null
+            curTitle = info.title ?: ""
+            ytMode = false
+            rebuildQualities(defaultQualities)
+            applyAudioMode(false)
+            infoText.text = "${info.title}${fmtDur(dur)}"
+            optionsBox.visibility = View.VISIBLE
+            setStatus(T["choose_q"])
+            updateButtons()
         }
     }
 
